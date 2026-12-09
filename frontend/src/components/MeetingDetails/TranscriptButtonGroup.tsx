@@ -6,6 +6,7 @@ import { ButtonGroup } from '@/components/ui/button-group';
 import { Copy, FolderOpen, RefreshCw } from 'lucide-react';
 import Analytics from '@/lib/analytics';
 import { RetranscribeDialog } from './RetranscribeDialog';
+import { ExportMemoButton } from './ExportMemoButton';
 import { useConfig } from '@/contexts/ConfigContext';
 
 
@@ -54,6 +55,10 @@ export function TranscriptButtonGroup({
           <Copy />
           <span className="hidden @[22rem]:inline">Copy</span>
         </Button>
+
+        {meetingId && (
+          <ExportMemoButton meetingId={meetingId} disabled={transcriptCount === 0} />
+        )}
 
         <Button
           size="sm"

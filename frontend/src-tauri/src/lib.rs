@@ -49,6 +49,7 @@ pub mod onboarding;
 pub mod openai;
 pub mod anthropic;
 pub mod groq;
+pub mod memo_export;
 pub mod openrouter;
 pub mod parakeet_engine;
 pub mod state;
@@ -951,6 +952,8 @@ pub fn run() {
             audio::import::start_import_audio_command,
             audio::import::cancel_import_command,
             audio::import::is_import_in_progress_command,
+            // Word-for-word memo export
+            memo_export::export_meeting_memo_command,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
