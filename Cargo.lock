@@ -3636,6 +3636,7 @@ dependencies = [
  "lazy_static",
  "libpulse-binding",
  "log",
+ "memo-core",
  "memory-stats",
  "ndarray",
  "nnnoiseless",

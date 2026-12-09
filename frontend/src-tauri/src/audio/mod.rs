@@ -40,6 +40,9 @@ pub mod transcription;
 // Shared utilities for import and retranscription
 pub(crate) mod common;
 
+// How import and retranscription cut a recording into pieces for the engine
+pub(crate) mod splitter;
+
 // Shared constants
 pub mod constants;
 

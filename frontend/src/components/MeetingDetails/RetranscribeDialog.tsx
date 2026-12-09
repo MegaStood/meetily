@@ -23,6 +23,14 @@ import { useConfig } from '@/contexts/ConfigContext';
 import { LANGUAGES } from '@/constants/languages';
 import { useTranscriptionModels, ModelOption } from '@/hooks/useTranscriptionModels';
 import Analytics from '@/lib/analytics';
+import { AudioSplitterOptions } from '../AudioSplitterOptions';
+import {
+  DEFAULT_SPLITTER_CHOICE,
+  SplitterChoice,
+  readSplitterChoice,
+  toSplitterConfig,
+  writeSplitterChoice,
+} from '@/lib/audio-splitter';
 
 interface RetranscribeDialogProps {
   open: boolean;
@@ -63,6 +71,7 @@ export function RetranscribeDialog({
   const [progress, setProgress] = useState<RetranscriptionProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedLang, setSelectedLang] = useState(selectedLanguage || 'auto');
+  const [splitterChoice, setSplitterChoice] = useState<SplitterChoice>(DEFAULT_SPLITTER_CHOICE);
 
   // Use centralized model fetching hook
   const {
@@ -112,6 +121,7 @@ export function RetranscribeDialog({
       setProgress(null);
       setError(null);
       setSelectedLang(selectedLanguage || 'auto');
+      setSplitterChoice(readSplitterChoice());
 
       // Fetch available models using centralized hook
       fetchModels();
@@ -206,6 +216,8 @@ export function RetranscribeDialog({
     setError(null);
     setProgress(null);
 
+    writeSplitterChoice(splitterChoice);
+
     try {
       const languageToSend = isParakeetModel ? null : selectedLang === 'auto' ? null : selectedLang;
       await Analytics.track('enhance_transcript_started', {
@@ -220,6 +232,8 @@ export function RetranscribeDialog({
         language: languageToSend,
         model: selectedModelDetails?.name || null,
         provider: selectedModelDetails?.provider || null,
+        // null keeps the built-in splitting
+        splitter: toSplitterConfig(splitterChoice),
       });
     } catch (err: any) {
       setIsProcessing(false);
@@ -358,6 +372,15 @@ export function RetranscribeDialog({
                 Choose a transcription model
               </p>
             </div>
+          )}
+
+          {/* How the audio is cut into pieces for the model */}
+          {!isProcessing && !error && (
+            <AudioSplitterOptions
+              value={splitterChoice}
+              onChange={setSplitterChoice}
+              provider={selectedModelDetails?.provider}
+            />
           )}
 
           {isProcessing && progress && (

@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import Analytics from '@/lib/analytics';
 import { applyPinnedSummaryLanguageToMeeting } from '@/lib/summary-language-preferences';
+import type { SplitterConfig } from '@/lib/audio-splitter';
 import { toast } from 'sonner';
 
 export interface AudioFileInfo {
@@ -51,7 +52,8 @@ export interface UseImportAudioReturn {
     title: string,
     language?: string | null,
     model?: string | null,
-    provider?: string | null
+    provider?: string | null,
+    splitter?: SplitterConfig | null
   ) => Promise<void>;
   cancelImport: () => Promise<void>;
   reset: () => void;
@@ -208,7 +210,8 @@ export function useImportAudio({
       title: string,
       language?: string | null,
       model?: string | null,
-      provider?: string | null
+      provider?: string | null,
+      splitter?: SplitterConfig | null
     ) => {
       isCancelledRef.current = false;
       setStatus('processing');
@@ -232,6 +235,8 @@ export function useImportAudio({
           language: language || null,
           model: model || null,
           provider: provider || null,
+          // null keeps the built-in splitting
+          splitter: splitter || null,
         });
       } catch (err: any) {
         setStatus('error');

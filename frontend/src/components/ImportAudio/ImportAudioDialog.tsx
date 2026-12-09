@@ -37,6 +37,14 @@ import { useRouter } from 'next/navigation';
 import { useSidebar } from '../Sidebar/SidebarProvider';
 import { LANGUAGES } from '@/constants/languages';
 import { useTranscriptionModels, ModelOption } from '@/hooks/useTranscriptionModels';
+import { AudioSplitterOptions } from '../AudioSplitterOptions';
+import {
+  DEFAULT_SPLITTER_CHOICE,
+  SplitterChoice,
+  readSplitterChoice,
+  toSplitterConfig,
+  writeSplitterChoice,
+} from '@/lib/audio-splitter';
 
 
 interface ImportAudioDialogProps {
@@ -78,6 +86,7 @@ export function ImportAudioDialog({
   const [selectedLang, setSelectedLang] = useState(selectedLanguage || 'auto');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [titleModifiedByUser, setTitleModifiedByUser] = useState(false);
+  const [splitterChoice, setSplitterChoice] = useState<SplitterChoice>(DEFAULT_SPLITTER_CHOICE);
 
   // Always start as false — represents "dialog has not yet been opened".
   // Do NOT initialize from the `open` prop: if the component mounts with open=true
@@ -139,6 +148,7 @@ export function ImportAudioDialog({
       setTitleModifiedByUser(false);
       setSelectedLang(selectedLanguage || 'auto');
       setShowAdvanced(false);
+      setSplitterChoice(readSplitterChoice());
 
       // Validate preselected file if provided
       if (preselectedFile) {
@@ -187,12 +197,14 @@ export function ImportAudioDialog({
   const handleStartImport = async () => {
     if (!fileInfo) return;
 
+    writeSplitterChoice(splitterChoice);
     await startImport(
       fileInfo.path,
       title || fileInfo.filename,
       isParakeetModel ? null : selectedLang === 'auto' ? null : selectedLang,
       selectedModel?.name || null,
-      selectedModel?.provider || null
+      selectedModel?.provider || null,
+      toSplitterConfig(splitterChoice)
     );
   };
 
@@ -402,6 +414,13 @@ export function ImportAudioDialog({
                           </Select>
                         </div>
                       )}
+
+                      {/* How the audio is cut into pieces for the model */}
+                      <AudioSplitterOptions
+                        value={splitterChoice}
+                        onChange={setSplitterChoice}
+                        provider={selectedModel?.provider}
+                      />
                     </div>
                   )}
                 </div>

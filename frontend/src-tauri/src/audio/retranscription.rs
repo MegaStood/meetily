@@ -1,8 +1,11 @@
 // Retranscription module - allows re-processing stored audio with different settings
 
 use crate::audio::decoder::decode_audio_file;
-use crate::audio::vad::get_speech_chunks_with_progress;
-use super::common::{create_transcript_segments, split_segment_at_silence, write_transcripts_json};
+use crate::audio::vad::get_speech_chunks_with_tuning;
+use super::common::{create_transcript_segments, write_transcripts_json};
+use super::splitter::{
+    plan_pieces, resolve_for_engine, vad_tuning, SplitterConfig, TranscriptCollector,
+};
 use super::constants::AUDIO_EXTENSIONS;
 use crate::config::{DEFAULT_WHISPER_MODEL, DEFAULT_PARAKEET_MODEL};
 use crate::parakeet_engine::ParakeetEngine;
@@ -95,6 +98,7 @@ pub async fn start_retranscription<R: Runtime>(
     language: Option<String>,
     model: Option<String>,
     provider: Option<String>,
+    splitter: Option<SplitterConfig>,
 ) -> Result<RetranscriptionResult> {
     // Acquire guard - ensures flag is cleared even on panic/early return
     let _guard = RetranscriptionGuard::acquire().map_err(|e| anyhow!(e))?;
@@ -103,7 +107,16 @@ pub async fn start_retranscription<R: Runtime>(
     RETRANSCRIPTION_CANCELLED.store(false, Ordering::SeqCst);
 
     let use_parakeet = provider.as_deref() == Some("parakeet");
-    let result = run_retranscription(app.clone(), meeting_id.clone(), meeting_folder_path, language, model, provider).await;
+    let result = run_retranscription(
+        app.clone(),
+        meeting_id.clone(),
+        meeting_folder_path,
+        language,
+        model,
+        provider,
+        splitter,
+    )
+    .await;
 
     // Unload the engine after the batch job (success, failure, or cancellation)
     super::common::unload_engine_after_batch(use_parakeet).await;
@@ -177,12 +190,18 @@ async fn run_retranscription<R: Runtime>(
     language: Option<String>,
     model: Option<String>,
     provider: Option<String>,
+    splitter: Option<SplitterConfig>,
 ) -> Result<RetranscriptionResult> {
     let folder_path = PathBuf::from(&meeting_folder_path);
     let audio_path = find_audio_file(&folder_path)?;
 
     // Determine which provider to use (default to whisper)
     let use_parakeet = provider.as_deref() == Some("parakeet");
+
+    // How the audio is cut into pieces for the engine. `None` keeps the
+    // original behaviour. Unusable settings are refused before any work starts.
+    let splitter = resolve_for_engine(splitter, use_parakeet)?;
+    let tuning = vad_tuning(splitter.as_ref(), VAD_REDEMPTION_TIME_MS);
 
     info!(
         "Starting retranscription for meeting {} with language {:?}, model {:?}, provider {:?}",
@@ -239,10 +258,11 @@ async fn run_retranscription<R: Runtime>(
     let app_for_vad = app.clone();
     let meeting_id_for_vad = meeting_id.clone();
 
-    let speech_segments = tokio::task::spawn_blocking(move || {
-        get_speech_chunks_with_progress(
+    // The full recording is handed back: a splitter slices its pieces from it.
+    let (speech_segments, audio_samples) = tokio::task::spawn_blocking(move || {
+        get_speech_chunks_with_tuning(
             &audio_samples,
-            VAD_REDEMPTION_TIME_MS,
+            tuning,
             |vad_progress, segments_found| {
                 // Map VAD progress (0-100) to overall progress (20-25)
                 let overall_progress = 20 + (vad_progress as f32 * 0.05) as u32;
@@ -258,13 +278,14 @@ async fn run_retranscription<R: Runtime>(
                 !RETRANSCRIPTION_CANCELLED.load(Ordering::SeqCst)
             },
         )
+        .map(|segments| (segments, audio_samples))
     })
     .await
     .map_err(|e| anyhow!("VAD task panicked: {}", e))?
     .map_err(|e| anyhow!("VAD processing failed: {}", e))?;
 
     let total_segments = speech_segments.len();
-    info!("VAD detected {} speech segments (redemption_time={}ms)", total_segments, VAD_REDEMPTION_TIME_MS);
+    info!("VAD detected {} speech segments (redemption_time={}ms)", total_segments, tuning.redemption_time_ms);
 
     // Diagnostic: log segment duration distribution
     if !speech_segments.is_empty() {
@@ -297,6 +318,15 @@ async fn run_retranscription<R: Runtime>(
         return Err(anyhow!("No speech detected in audio file"));
     }
 
+    // Cut the audio into the pieces the engine transcribes. Without a splitter
+    // setting these are the VAD segments, with anything over 25 s split at its
+    // quietest point (hard cuts at arbitrary positions lose words).
+    let pieces = plan_pieces(splitter.as_ref(), speech_segments, &audio_samples)?;
+    drop(audio_samples);
+
+    let processable_count = pieces.len();
+    info!("Processing {} segments (after splitting)", processable_count);
+
     emit_progress(&app, &meeting_id, "transcribing", 25, "Loading transcription engine...");
 
     // Initialize the appropriate engine once (not per-segment)
@@ -311,36 +341,13 @@ async fn run_retranscription<R: Runtime>(
         None
     };
 
-    // Split very long segments at silence boundaries for better transcription quality.
-    // Hard cuts at arbitrary sample positions lose words at boundaries. Instead, scan
-    // for the lowest-energy window near the target split point and cut there.
-    const MAX_SEGMENT_SAMPLES: usize = 25 * 16000; // 25 seconds at 16kHz
-
-    let mut processable_segments: Vec<crate::audio::vad::SpeechSegment> = Vec::new();
-    for segment in &speech_segments {
-        if segment.samples.len() > MAX_SEGMENT_SAMPLES {
-            debug!(
-                "Splitting large segment ({:.0}ms, {} samples) at silence boundaries",
-                segment.end_timestamp_ms - segment.start_timestamp_ms,
-                segment.samples.len()
-            );
-
-            let sub_segments = split_segment_at_silence(segment, MAX_SEGMENT_SAMPLES);
-            debug!("Split into {} sub-segments", sub_segments.len());
-            processable_segments.extend(sub_segments);
-        } else {
-            processable_segments.push(segment.clone());
-        }
-    }
-
-    let processable_count = processable_segments.len();
-    info!("Processing {} segments (after splitting)", processable_count);
-
     // Process each speech segment with progress updates
-    let mut all_transcripts: Vec<(String, f64, f64)> = Vec::new(); // (text, start_ms, end_ms)
+    let mut transcript = TranscriptCollector::new(); // rows of (text, start_ms, end_ms)
+    let mut transcribed_count = 0usize;
     let mut total_confidence = 0.0f32;
 
-    for (i, segment) in processable_segments.iter().enumerate() {
+    for (i, piece) in pieces.iter().enumerate() {
+        let segment = &piece.audio;
         // Check for cancellation before each segment
         if RETRANSCRIPTION_CANCELLED.load(Ordering::SeqCst) {
             return Err(anyhow!("Retranscription cancelled"));
@@ -365,6 +372,7 @@ async fn run_retranscription<R: Runtime>(
         // Skip very short segments (< 100ms of audio = 1600 samples at 16kHz)
         if segment.samples.len() < 1600 {
             debug!("Skipping short segment {} with {} samples", i, segment.samples.len());
+            transcript.push(piece, "");
             continue;
         }
 
@@ -385,6 +393,10 @@ async fn run_retranscription<R: Runtime>(
             (text, conf)
         };
 
+        // Empty results are recorded too, so that an overlapped piece is only
+        // ever compared with the piece right before it.
+        transcript.push(piece, &text);
+
         // Skip empty transcripts
         let trimmed = text.trim();
         if !trimmed.is_empty() {
@@ -393,14 +405,14 @@ async fn run_retranscription<R: Runtime>(
                 i + 1, processable_count, segment_duration_sec, conf,
                 if trimmed.len() > 80 { let mut end = 80; while !trimmed.is_char_boundary(end) { end -= 1; } &trimmed[..end] } else { trimmed }
             );
-            all_transcripts.push((text, segment.start_timestamp_ms, segment.end_timestamp_ms));
+            transcribed_count += 1;
             total_confidence += conf;
         } else {
             debug!("Segment {}/{}: {:.1}s — empty transcription", i + 1, processable_count, segment_duration_sec);
         }
     }
 
-    let transcribed_count = all_transcripts.len();
+    let all_transcripts = transcript.finish();
     let avg_confidence = if transcribed_count > 0 {
         total_confidence / transcribed_count as f32
     } else {
@@ -785,6 +797,7 @@ pub async fn start_retranscription_command<R: Runtime>(
     language: Option<String>,
     model: Option<String>,
     provider: Option<String>,
+    splitter: Option<SplitterConfig>,
 ) -> Result<RetranscriptionStarted, String> {
 
     // Check if retranscription is already in progress (guard will be acquired in start_retranscription)
@@ -804,6 +817,7 @@ pub async fn start_retranscription_command<R: Runtime>(
             language,
             model,
             provider,
+            splitter,
         )
         .await;
 

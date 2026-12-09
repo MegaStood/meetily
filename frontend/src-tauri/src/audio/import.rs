@@ -2,7 +2,7 @@
 
 use crate::api::TranscriptSegment;
 use crate::audio::decoder::{decode_audio_file, decode_audio_file_with_progress};
-use crate::audio::vad::get_speech_chunks_with_progress;
+use crate::audio::vad::get_speech_chunks_with_tuning;
 use crate::config::{DEFAULT_WHISPER_MODEL, DEFAULT_PARAKEET_MODEL};
 use crate::parakeet_engine::ParakeetEngine;
 use crate::state::AppState;
@@ -18,7 +18,10 @@ use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 use super::audio_processing::create_meeting_folder;
-use super::common::{create_transcript_segments, split_segment_at_silence, write_transcripts_json};
+use super::common::{create_transcript_segments, write_transcripts_json};
+use super::splitter::{
+    plan_pieces, resolve_for_engine, vad_tuning, SplitterConfig, TranscriptCollector,
+};
 use super::constants::AUDIO_EXTENSIONS;
 use super::recording_preferences::get_default_recordings_folder;
 
@@ -259,6 +262,7 @@ pub async fn start_import<R: Runtime>(
     language: Option<String>,
     model: Option<String>,
     provider: Option<String>,
+    splitter: Option<SplitterConfig>,
 ) -> Result<ImportResult> {
     // Acquire guard - ensures flag is cleared even on panic/early return
     let _guard = ImportGuard::acquire().map_err(|e| anyhow!(e))?;
@@ -274,6 +278,7 @@ pub async fn start_import<R: Runtime>(
         language,
         model,
         provider,
+        splitter,
     )
     .await;
 
@@ -316,6 +321,7 @@ async fn run_import<R: Runtime>(
     language: Option<String>,
     model: Option<String>,
     provider: Option<String>,
+    splitter: Option<SplitterConfig>,
 ) -> Result<ImportResult> {
     let source = PathBuf::from(&source_path);
 
@@ -331,6 +337,11 @@ async fn run_import<R: Runtime>(
 
     // Determine which provider to use (default to whisper)
     let use_parakeet = provider.as_deref() == Some("parakeet");
+
+    // How the audio is cut into pieces for the engine. `None` keeps the
+    // original behaviour. Unusable settings are refused before any work starts.
+    let splitter = resolve_for_engine(splitter, use_parakeet)?;
+    let tuning = vad_tuning(splitter.as_ref(), VAD_REDEMPTION_TIME_MS);
 
     emit_progress(&app, "copying", 5, "Creating meeting folder...");
 
@@ -431,10 +442,11 @@ async fn run_import<R: Runtime>(
     // Use VAD to find speech segments
     let app_for_vad = app.clone();
 
-    let speech_segments = tokio::task::spawn_blocking(move || {
-        get_speech_chunks_with_progress(
+    // The full recording is handed back: a splitter slices its pieces from it.
+    let (speech_segments, audio_samples) = tokio::task::spawn_blocking(move || {
+        get_speech_chunks_with_tuning(
             &audio_samples,
-            VAD_REDEMPTION_TIME_MS,
+            tuning,
             |vad_progress, segments_found| {
                 let overall_progress = 25 + (vad_progress as f32 * 0.05) as u32;
                 emit_progress(
@@ -449,13 +461,14 @@ async fn run_import<R: Runtime>(
                 !IMPORT_CANCELLED.load(Ordering::SeqCst)
             },
         )
+        .map(|segments| (segments, audio_samples))
     })
     .await
     .map_err(|e| anyhow!("VAD task panicked: {}", e))?
     .map_err(|e| anyhow!("VAD processing failed: {}", e))?;
 
     let total_segments = speech_segments.len();
-    info!("VAD detected {} speech segments (redemption_time={}ms)", total_segments, VAD_REDEMPTION_TIME_MS);
+    info!("VAD detected {} speech segments (redemption_time={}ms)", total_segments, tuning.redemption_time_ms);
 
     // Diagnostic: log segment duration distribution
     if !speech_segments.is_empty() {
@@ -506,50 +519,36 @@ async fn run_import<R: Runtime>(
         return Err(anyhow!("Import cancelled"));
     }
 
+    // Cut the audio into the pieces the engine transcribes. Without a splitter
+    // setting these are the VAD segments, with anything over 25 s split at its
+    // quietest point (hard cuts at arbitrary positions lose words).
+    let pieces = plan_pieces(splitter.as_ref(), speech_segments, &audio_samples)?;
+    drop(audio_samples);
+
+    let processable_count = pieces.len();
+    info!("Processing {} segments (after splitting)", processable_count);
+
     emit_progress(&app, "transcribing", 30, "Loading transcription engine...");
 
     // Initialize the appropriate engine
-    let whisper_engine = if !use_parakeet && total_segments > 0 {
+    let whisper_engine = if !use_parakeet && processable_count > 0 {
         Some(get_or_init_whisper(&app, model.as_deref()).await?)
     } else {
         None
     };
-    let parakeet_engine = if use_parakeet && total_segments > 0 {
+    let parakeet_engine = if use_parakeet && processable_count > 0 {
         Some(get_or_init_parakeet(&app, model.as_deref()).await?)
     } else {
         None
     };
 
-    // Split very long segments at silence boundaries for better transcription quality.
-    // Hard cuts at arbitrary sample positions lose words at boundaries. Instead, scan
-    // for the lowest-energy window near the target split point and cut there.
-    const MAX_SEGMENT_SAMPLES: usize = 25 * 16000; // 25 seconds at 16kHz
-
-    let mut processable_segments: Vec<crate::audio::vad::SpeechSegment> = Vec::new();
-    for segment in &speech_segments {
-        if segment.samples.len() > MAX_SEGMENT_SAMPLES {
-            debug!(
-                "Splitting large segment ({:.0}ms, {} samples) at silence boundaries",
-                segment.end_timestamp_ms - segment.start_timestamp_ms,
-                segment.samples.len()
-            );
-
-            let sub_segments = split_segment_at_silence(segment, MAX_SEGMENT_SAMPLES);
-            debug!("Split into {} sub-segments", sub_segments.len());
-            processable_segments.extend(sub_segments);
-        } else {
-            processable_segments.push(segment.clone());
-        }
-    }
-
-    let processable_count = processable_segments.len();
-    info!("Processing {} segments (after splitting)", processable_count);
-
     // Process each speech segment
-    let mut all_transcripts: Vec<(String, f64, f64)> = Vec::new();
+    let mut transcript = TranscriptCollector::new();
+    let mut transcribed_count = 0usize;
     let mut total_confidence = 0.0f32;
 
-    for (i, segment) in processable_segments.iter().enumerate() {
+    for (i, piece) in pieces.iter().enumerate() {
+        let segment = &piece.audio;
         if IMPORT_CANCELLED.load(Ordering::SeqCst) {
             let _ = std::fs::remove_dir_all(&meeting_folder);
             return Err(anyhow!("Import cancelled"));
@@ -576,6 +575,7 @@ async fn run_import<R: Runtime>(
                 i,
                 segment.samples.len()
             );
+            transcript.push(piece, "");
             continue;
         }
 
@@ -596,6 +596,10 @@ async fn run_import<R: Runtime>(
             (text, conf)
         };
 
+        // Empty results are recorded too, so that an overlapped piece is only
+        // ever compared with the piece right before it.
+        transcript.push(piece, &text);
+
         let trimmed = text.trim();
         if !trimmed.is_empty() {
             debug!(
@@ -603,14 +607,14 @@ async fn run_import<R: Runtime>(
                 i + 1, processable_count, segment_duration_sec, conf,
                 if trimmed.len() > 80 { let mut end = 80; while !trimmed.is_char_boundary(end) { end -= 1; } &trimmed[..end] } else { trimmed }
             );
-            all_transcripts.push((text, segment.start_timestamp_ms, segment.end_timestamp_ms));
+            transcribed_count += 1;
             total_confidence += conf;
         } else {
             debug!("Segment {}/{}: {:.1}s — empty transcription", i + 1, processable_count, segment_duration_sec);
         }
     }
 
-    let transcribed_count = all_transcripts.len();
+    let all_transcripts = transcript.finish();
     let avg_confidence = if transcribed_count > 0 {
         total_confidence / transcribed_count as f32
     } else {
@@ -969,6 +973,7 @@ pub async fn start_import_audio_command<R: Runtime>(
     language: Option<String>,
     model: Option<String>,
     provider: Option<String>,
+    splitter: Option<SplitterConfig>,
 ) -> Result<ImportStarted, String> {
     // Check if import is already in progress (guard will be acquired in start_import)
     if IMPORT_IN_PROGRESS.load(Ordering::SeqCst) {
@@ -977,7 +982,8 @@ pub async fn start_import_audio_command<R: Runtime>(
 
     // Spawn import in background
     tauri::async_runtime::spawn(async move {
-        let result = start_import(app, source_path, title, language, model, provider).await;
+        let result =
+            start_import(app, source_path, title, language, model, provider, splitter).await;
 
         if let Err(e) = result {
             error!("Import failed: {}", e);
@@ -1008,6 +1014,7 @@ pub async fn is_import_in_progress_command() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::common::split_segment_at_silence;
 
     #[test]
     fn test_audio_extensions() {

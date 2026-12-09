@@ -17,6 +17,40 @@ pub struct SpeechSegment {
     pub confidence: f32,
 }
 
+/// How the VAD turns frame-by-frame speech probabilities into segments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VadTuning {
+    /// Silence that ends a segment. Shorter pauses stay inside it.
+    pub redemption_time_ms: u32,
+    /// Audio kept before the first speech frame of a segment.
+    pub pre_speech_pad_ms: u32,
+    /// Audio kept after the last speech frame of a segment. Silero rejects a
+    /// value above `redemption_time_ms`.
+    pub post_speech_pad_ms: u32,
+}
+
+impl VadTuning {
+    /// Padded segments meant to be transcribed as they are: the tuning of the
+    /// live pipeline and of the original batch paths.
+    pub const fn padded(redemption_time_ms: u32) -> Self {
+        Self {
+            redemption_time_ms,
+            pre_speech_pad_ms: 300,  // Pre-speech padding for context
+            post_speech_pad_ms: 400, // Increased: more context at end
+        }
+    }
+
+    /// Bare speech boundaries, for callers that only need to know where the
+    /// pauses are and add their own padding when they cut the audio.
+    pub const fn unpadded(redemption_time_ms: u32) -> Self {
+        Self {
+            redemption_time_ms,
+            pre_speech_pad_ms: 0,
+            post_speech_pad_ms: 0,
+        }
+    }
+}
+
 /// Processes audio in 30ms chunks but returns complete speech segments
 pub struct ContinuousVadProcessor {
     session: VadSession,
@@ -34,7 +68,12 @@ pub struct ContinuousVadProcessor {
 
 impl ContinuousVadProcessor {
     pub fn new(input_sample_rate: u32, redemption_time_ms: u32) -> Result<Self> {
+        Self::with_tuning(input_sample_rate, VadTuning::padded(redemption_time_ms))
+    }
+
+    pub fn with_tuning(input_sample_rate: u32, tuning: VadTuning) -> Result<Self> {
         crate::ensure_onnx_runtime_available()?;
+        let redemption_time_ms = tuning.redemption_time_ms;
 
         // Use STRICT settings to prevent silence from reaching Whisper
         let mut config = VadConfig::default();
@@ -52,8 +91,8 @@ impl ContinuousVadProcessor {
         // latency. A qualifying silence is still required; bounded uninterrupted-
         // speech delivery is tracked in #756.
         config.redemption_time = Duration::from_millis(redemption_time_ms as u64);
-        config.pre_speech_pad = Duration::from_millis(300);   // Pre-speech padding for context
-        config.post_speech_pad = Duration::from_millis(400);  // Increased: more context at end
+        config.pre_speech_pad = Duration::from_millis(tuning.pre_speech_pad_ms as u64);
+        config.post_speech_pad = Duration::from_millis(tuning.post_speech_pad_ms as u64);
 
         // CRITICAL FIX: Increased min_speech_time to prevent tiny 40ms fragments
         // Previous: 100ms allowed too-short segments that Whisper rejects
@@ -360,12 +399,29 @@ pub fn get_speech_chunks(samples_mono_16k: &[f32], redemption_time_ms: u32) -> R
 pub fn get_speech_chunks_with_progress<F>(
     samples_mono_16k: &[f32],
     redemption_time_ms: u32,
+    progress_callback: F,
+) -> Result<Vec<SpeechSegment>>
+where
+    F: FnMut(u32, usize) -> bool,
+{
+    get_speech_chunks_with_tuning(
+        samples_mono_16k,
+        VadTuning::padded(redemption_time_ms),
+        progress_callback,
+    )
+}
+
+/// Same as [`get_speech_chunks_with_progress`], with the segment shaping
+/// chosen by the caller.
+pub fn get_speech_chunks_with_tuning<F>(
+    samples_mono_16k: &[f32],
+    tuning: VadTuning,
     mut progress_callback: F,
 ) -> Result<Vec<SpeechSegment>>
 where
     F: FnMut(u32, usize) -> bool,
 {
-    let mut processor = ContinuousVadProcessor::new(16000, redemption_time_ms)?;
+    let mut processor = ContinuousVadProcessor::with_tuning(16000, tuning)?;
 
     let total_samples = samples_mono_16k.len();
 
