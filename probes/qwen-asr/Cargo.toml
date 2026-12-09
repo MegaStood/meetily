@@ -2,15 +2,15 @@
 name = "qwen-asr-probe"
 version = "0.1.0"
 edition = "2021"
-description = "Standalone check that Qwen3-ASR runs through Meetily's pinned llama-cpp-2 (mtmd)"
+description = "Standalone check that Qwen3-ASR runs through llama-cpp-2 (mtmd), the binding Meetily uses"
 publish = false
 
 # Kept outside the Meetily workspace so it builds without the Tauri crate.
 [workspace]
 
 [dependencies]
-# Same pin as llama-helper/Cargo.toml; Cargo.lock pins llama-cpp-sys-2 to 0.1.146 like the root lockfile.
-llama-cpp-2 = { version = "=0.1.146", features = ["mtmd"] }
+# 0.1.147 is the first release whose bundled llama.cpp runs Qwen3-ASR correctly (0.1.146, Meetily's pin, does not).
+llama-cpp-2 = { version = "=0.1.147", features = ["mtmd"] }
 hound = "3.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

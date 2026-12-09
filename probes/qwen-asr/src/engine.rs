@@ -69,6 +69,8 @@ impl Engine {
             print_timings: false,
             n_threads: cfg.n_threads,
             media_marker: CString::new(mtmd_default_marker())?,
+            image_min_tokens: -1,
+            image_max_tokens: -1,
         };
         let mmproj = cfg.mmproj.to_str().ok_or_else(|| anyhow!("mmproj path not utf-8"))?;
         let mtmd = MtmdContext::init_from_file(mmproj, &model, &params).context("load mmproj")?;
