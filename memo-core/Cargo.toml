@@ -1,0 +1,13 @@
+[package]
+name = "memo-core"
+version = "0.1.0"
+description = "Engine-independent building blocks for word-for-word meeting memos: audio splitting, seam stitching and memory estimates"
+license = "MIT"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
