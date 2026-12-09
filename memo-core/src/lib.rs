@@ -11,9 +11,12 @@
 //!   audio, removing the repeated words.
 //! - [`assemble`] turns the text of each piece into transcript rows, using
 //!   [`stitch`] where two pieces overlap.
+//! - [`memo`] writes the finished transcript as a word-for-word memo:
+//!   Markdown, plain text, SRT subtitles or a Word document.
 //! - [`memory`] estimates how much memory a given piece length needs.
 
 pub mod assemble;
 pub mod chunking;
+pub mod memo;
 pub mod memory;
 pub mod stitch;

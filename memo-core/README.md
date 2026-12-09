@@ -9,6 +9,7 @@ the whole crate builds and tests in seconds on any machine.
 | `chunking` | Decides where a recording is cut into pieces for the speech model |
 | `stitch` | Joins the text of two pieces that share audio, keeping repeated words once |
 | `assemble` | Turns the text of each piece into transcript rows, without splitting a word across rows |
+| `memo` | Writes the transcript as a word-for-word memo: Word, Markdown, plain text, SRT |
 | `memory` | Estimates the memory a given piece length needs |
 
 ## Splitting modes
@@ -58,6 +59,24 @@ cargo run -p memo-core --example plan_demo
 The example runs all three modes on a synthetic meeting and prints the memory
 estimate for several time spans.
 
+```sh
+cargo run -p memo-core --example memo_demo -- /tmp/memo-demo
+```
+
+writes one small mixed-language memo in every format, to look at.
+
+## Memo files
+
+`memo::render` lays a transcript out as a Word document, Markdown, plain text
+or SRT subtitles. The writers never reword: apart from whitespace at the edges
+of a row and line breaks inside it, the text is written exactly as given. Each
+row can carry a start time and a speaker name; both are printed when present.
+The Word writer needs no library: it produces the few XML parts of a `.docx`
+and packs them with a small built-in ZIP writer.
+
+In Meetily the "Export" button above a meeting's transcript saves the memo
+(`export_meeting_memo_command` in `frontend/src-tauri/src/memo_export.rs`).
+
 ## Use in Meetily
 
 File import and re-transcription accept an optional `splitter` argument on
@@ -90,8 +109,8 @@ TEST_AUDIO_PATH=/path/to/audio.mp4 cargo test -p meetily --lib splitter_report -
 ## Not here yet
 
 Calling a speech model with the previous piece as context, word timestamps
-and writing the memo file. An overlapped row keeps the start time of its
-piece, which is up to `overlap_ms` early.
+and speaker names. An overlapped row keeps the start time of its piece, which
+is up to `overlap_ms` early.
 
 ## Credits
 
