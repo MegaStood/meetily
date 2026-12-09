@@ -8,6 +8,7 @@ the whole crate builds and tests in seconds on any machine.
 | --- | --- |
 | `chunking` | Decides where a recording is cut into pieces for the speech model |
 | `stitch` | Joins the text of two pieces that share audio, keeping repeated words once |
+| `assemble` | Turns the text of each piece into transcript rows, without splitting a word across rows |
 | `memory` | Estimates the memory a given piece length needs |
 
 ## Splitting modes
@@ -57,11 +58,40 @@ cargo run -p memo-core --example plan_demo
 The example runs all three modes on a synthetic meeting and prints the memory
 estimate for several time spans.
 
+## Use in Meetily
+
+File import and re-transcription accept an optional `splitter` argument on
+their Tauri commands (`start_import_audio_command`,
+`start_retranscription_command`). It is a `SplitterConfig` as JSON, and every
+field left out takes its default:
+
+```json
+{ "mode": "hybrid", "hybrid": { "target_span_ms": 60000 } }
+```
+
+- Without the argument Meetily cuts the audio exactly as before.
+- With it, the voice detector reports bare speech boundaries down to the
+  shortest pause in `pause_ladder_ms`, the planner chooses the cuts, and the
+  pieces are sliced from the full recording. Each piece becomes one transcript
+  row.
+- Whisper reads 30 s at a time, so its pieces are limited to 30 s whatever
+  span is requested. Parakeet pieces are not limited.
+
+The glue lives in `frontend/src-tauri/src/audio/splitter.rs`. In the app the
+choice is under "Audio splitting" in the import and re-transcribe dialogs.
+
+To see where the cuts fall on a recording of your own, without transcribing
+it:
+
+```sh
+TEST_AUDIO_PATH=/path/to/audio.mp4 cargo test -p meetily --lib splitter_report -- --ignored --nocapture
+```
+
 ## Not here yet
 
-Running the voice detector, calling a speech model and writing the memo file
-belong to the application crate. This crate is not wired into Meetily's import
-pipeline yet.
+Calling a speech model with the previous piece as context, word timestamps
+and writing the memo file. An overlapped row keeps the start time of its
+piece, which is up to `overlap_ms` early.
 
 ## Credits
 

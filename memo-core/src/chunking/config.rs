@@ -95,7 +95,51 @@ impl SplitterConfig {
             SplitMode::FixedOverlap => self.fixed_overlap.max_chunk_ms(),
         }
     }
+
+    /// The shortest pause the selected mode can make use of. The voice
+    /// detector feeding the planner should report pauses down to this length,
+    /// otherwise the planner never sees them.
+    pub fn min_pause_ms(&self) -> Ms {
+        match self.mode {
+            SplitMode::Hybrid => self
+                .hybrid
+                .pause_ladder_ms
+                .iter()
+                .copied()
+                .min()
+                .unwrap_or(DEFAULT_MIN_PAUSE_MS),
+            SplitMode::PauseSplit | SplitMode::FixedOverlap => DEFAULT_MIN_PAUSE_MS,
+        }
+    }
+
+    /// The same settings, with the selected mode's chunk length reduced where
+    /// needed so that no chunk is longer than `max_chunk_ms`. Use it for a
+    /// model with a fixed input window. Settings that already fit are
+    /// returned unchanged. A limit too small for the mode yields settings
+    /// that [`SplitterConfig::planner`] rejects.
+    pub fn limited_to(&self, max_chunk_ms: Ms) -> Self {
+        let mut limited = self.clone();
+        if self.max_chunk_ms() <= max_chunk_ms {
+            return limited;
+        }
+        match self.mode {
+            SplitMode::Hybrid => limited.hybrid.target_span_ms = max_chunk_ms,
+            SplitMode::PauseSplit => {
+                let extra = self.pause_split.max_chunk_ms() - self.pause_split.max_segment_ms;
+                limited.pause_split.max_segment_ms = max_chunk_ms.saturating_sub(extra);
+            }
+            SplitMode::FixedOverlap => {
+                let extra = self.fixed_overlap.max_chunk_ms() - self.fixed_overlap.stride_ms;
+                limited.fixed_overlap.stride_ms = max_chunk_ms.saturating_sub(extra);
+            }
+        }
+        limited
+    }
 }
+
+/// Pause length requested from the voice detector by modes that have no
+/// setting for it.
+const DEFAULT_MIN_PAUSE_MS: Ms = 200;
 
 /// Convenience wrapper: validate `config`, build its planner and plan.
 pub fn plan_chunks(
@@ -167,6 +211,55 @@ mod tests {
                 "{mode:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_shortest_useful_pause_comes_from_the_hybrid_ladder() {
+        let mut config = SplitterConfig::default();
+        assert_eq!(config.min_pause_ms(), 200);
+
+        config.hybrid.pause_ladder_ms = vec![1_500, 350];
+        assert_eq!(config.min_pause_ms(), 350);
+
+        config.mode = SplitMode::FixedOverlap;
+        assert_eq!(config.min_pause_ms(), 200);
+    }
+
+    #[test]
+    fn limiting_shortens_chunks_in_every_mode_and_keeps_the_settings_valid() {
+        let speech = [SpeechSpan::new(0, 200_000)]; // 200 s without a pause
+        for mode in [
+            SplitMode::Hybrid,
+            SplitMode::PauseSplit,
+            SplitMode::FixedOverlap,
+        ] {
+            let config = SplitterConfig {
+                mode,
+                ..SplitterConfig::default()
+            };
+            let limited = config.limited_to(20_000);
+            assert!(limited.max_chunk_ms() <= 20_000, "{mode:?}");
+
+            let chunks = plan_chunks(&limited, &speech, 200_000).unwrap();
+            assert!(chunks.iter().all(|c| c.duration_ms() <= 20_000), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn limiting_leaves_settings_that_already_fit_untouched() {
+        let config = SplitterConfig::hybrid_with_span_secs(20);
+        assert_eq!(config.limited_to(30_000), config);
+
+        // Only the selected mode is adjusted.
+        let limited = SplitterConfig::default().limited_to(30_000);
+        assert_eq!(limited.hybrid.target_span_ms, 30_000);
+        assert_eq!(limited.fixed_overlap, FixedOverlapConfig::default());
+    }
+
+    #[test]
+    fn a_limit_too_small_for_the_mode_is_rejected_by_the_planner() {
+        let limited = SplitterConfig::default().limited_to(5_000);
+        assert_eq!(limited.planner().err().unwrap().field, "target_span_ms");
     }
 
     #[test]
