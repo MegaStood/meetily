@@ -523,6 +523,9 @@ jobs:
           $configPath = (Join-Path $env:RUNNER_TEMP "tauri.windows-portable.conf.json").Replace('\', '/')
           $config = @{
             build = @{
+              # The frontend is built by its own step (with retries), so the
+              # bundler must not build it a second time. null removes the setting.
+              beforeBuildCommand = $null
               beforeBundleCommand = @{
                 script = "node .github/verify-portable-ggml.cjs $buildDirectory"
                 cwd = $env:GITHUB_WORKSPACE
@@ -675,6 +678,29 @@ jobs:
         run: |
           cd frontend
           pnpm install --frozen-lockfile
+
+      - name: Build frontend
+        # next/font downloads the UI font from Google Fonts during this build.
+        # On a hosted runner the answer has listed font files in a form that
+        # Next.js 14 cannot handle, which stops the build. So the build is
+        # retried, and the font addresses Google returned are printed (they
+        # hold nothing private) to tell a passing hiccup from a lasting change.
+        shell: bash
+        working-directory: frontend
+        run: |
+          ua='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/104.0.0.0 Safari/537.36'
+          css='https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600;700&display=swap'
+          for attempt in 1 2 3 4; do
+            echo "::group::Font files offered by Google Fonts before attempt $attempt"
+            curl -sS -m 30 -A "$ua" "$css" | grep -o 'url([^)]*)' | sort -u | head -n 8 || true
+            echo "::endgroup::"
+            if pnpm build; then
+              exit 0
+            fi
+            echo "Frontend build attempt $attempt failed"
+            sleep $((attempt * 20))
+          done
+          exit 1
 
       - name: Build llama-helper sidecar
         shell: pwsh
