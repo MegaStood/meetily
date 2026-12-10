@@ -804,3 +804,16 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "</details>" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
+
+  # Fork pushes: install the fresh build on a clean machine, start it and run
+  # an import with audio splitting (see .github/smoke-windows/README.md).
+  smoke-test:
+    name: Smoke test the installers
+    needs: build-windows
+    if: ${{ github.event_name == 'push' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/smoke-windows.yml
+    with:
+      build-run-id: ${{ github.run_id }}

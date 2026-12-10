@@ -1,0 +1,233 @@
+// What the smoke test does inside the running app, step by step. It only
+// needs an `app` with `waitUntilReady`, `invoke`, `recordEvents`, `takeEvents`,
+// `navigate` and `evaluate`, so the whole flow can be tested with a fake app.
+
+import { evaluateTranscript } from './checks.mjs';
+import { sleep, waitFor } from './tauri-app.mjs';
+
+export const IMPORT_EVENTS = ['import-progress', 'import-warning', 'import-error', 'import-complete'];
+export const EXPORT_BUTTON = 'button[title="Save the transcript as a memo file"]';
+
+/** The splitter setting the import dialog sends for "split at pauses". */
+export function splitterSetting(spanSecs) {
+  return { mode: 'hybrid', hybrid: { target_span_ms: Math.round(spanSecs * 1000) } };
+}
+
+/** Transcript rows of the app as `{ text, start, end }`, earliest first. */
+export function toRows(transcripts) {
+  return transcripts
+    .map((row) => ({
+      text: String(row.text ?? ''),
+      start: Number(row.audio_start_time),
+      end: Number(row.audio_end_time),
+    }))
+    .sort((a, b) => a.start - b.start);
+}
+
+function statusOf(model) {
+  return typeof model?.status === 'string' ? model.status : JSON.stringify(model?.status ?? 'unknown');
+}
+
+/** Makes sure the Whisper model is on disk, downloading it when needed. */
+export async function ensureWhisperModel(app, report, options, now = Date.now) {
+  const name = 'The speech model is available';
+  const listed = (await app.invoke('whisper_get_available_models')).find((model) => model.name === options.model);
+  if (!listed) {
+    return report.fail(name, `the app does not list a Whisper model called "${options.model}"`);
+  }
+  if (statusOf(listed) === 'Available') {
+    return report.pass(name, `Whisper ${options.model} was already downloaded`);
+  }
+  const started = now();
+  await app.invoke('whisper_download_model', { modelName: options.model }, { timeoutMs: options.downloadTimeoutMs });
+  const after = (await app.invoke('whisper_get_available_models')).find((model) => model.name === options.model);
+  const seconds = ((now() - started) / 1000).toFixed(0);
+  return report.check(
+    name,
+    statusOf(after) === 'Available',
+    `Whisper ${options.model} (${listed.size_mb} MB) downloaded by the app in ${seconds} s, status ${statusOf(after)}`,
+  );
+}
+
+/**
+ * Waits for the import to finish. Returns the new meeting, or throws with the
+ * reason the app gave.
+ */
+export async function waitForImport(app, options, { pause = sleep, now = Date.now } = {}) {
+  const deadline = now() + options.importTimeoutMs;
+  const stages = [];
+  let idlePolls = 0;
+  for (;;) {
+    for (const event of await app.takeEvents().catch(() => [])) {
+      if (event.name === 'import-error') {
+        throw new Error(`the app reported: ${JSON.stringify(event.payload)}`);
+      }
+      const stage = event.payload?.stage;
+      if (event.name === 'import-progress' && stage && stages.at(-1) !== stage) stages.push(stage);
+    }
+    const busy = await app.invoke('is_import_in_progress_command');
+    const meetings = await app.invoke('api_get_meetings', {});
+    const meeting = meetings.find((candidate) => candidate.title === options.title);
+    if (meeting && !busy) return { meeting, stages };
+
+    idlePolls = busy ? 0 : idlePolls + 1;
+    if (idlePolls >= 5) {
+      throw new Error('the import stopped without creating a meeting (see the app log)');
+    }
+    if (now() >= deadline) {
+      throw new Error(`the import was still running after ${Math.round(options.importTimeoutMs / 1000)} s`);
+    }
+    await pause(options.pollMs);
+  }
+}
+
+/** Imports the sample with splitting on and checks the transcript. */
+export async function importAndCheck(app, report, script, options, timing = {}) {
+  const info = await app.invoke('validate_audio_file_command', { path: options.samplePath });
+  report.check(
+    'The app reads the sample recording',
+    info.duration_seconds >= 20,
+    `${info.filename}: ${Number(info.duration_seconds).toFixed(1)} s, ${info.format}`,
+  );
+
+  const now = timing.now ?? Date.now;
+  const started = now();
+  await app.invoke('start_import_audio_command', {
+    sourcePath: options.samplePath,
+    title: options.title,
+    language: script.language ?? null,
+    model: options.model,
+    provider: 'whisper',
+    splitter: splitterSetting(options.spanSecs),
+  });
+
+  let outcome;
+  try {
+    outcome = await waitForImport(app, options, timing);
+  } catch (error) {
+    report.fail('The import finishes and creates a meeting', error.message);
+    return null;
+  }
+  const seconds = (now() - started) / 1000;
+  report.pass(
+    'The import finishes and creates a meeting',
+    `done in ${seconds.toFixed(0)} s for ${Number(info.duration_seconds).toFixed(0)} s of audio` +
+      (outcome.stages.length ? `; stages: ${outcome.stages.join(', ')}` : ''),
+  );
+
+  const page = await app.invoke('api_get_meeting_transcripts', {
+    meetingId: outcome.meeting.id,
+    limit: 500,
+    offset: 0,
+  });
+  const rows = toRows(page.transcripts ?? []);
+  for (const result of evaluateTranscript(script, rows, {
+    audioSeconds: info.duration_seconds,
+    minRows: options.minRows,
+    minCoverage: options.minCoverage,
+    maxRowSeconds: options.spanSecs,
+  })) {
+    report.check(result.name, result.ok, result.detail);
+  }
+  report.table(
+    'Transcript of the synthetic sample',
+    ['From', 'To', 'Text'],
+    rows.map((row) => [`${row.start.toFixed(1)} s`, `${row.end.toFixed(1)} s`, row.text]),
+  );
+  return { meeting: outcome.meeting, rows };
+}
+
+/**
+ * Opens the new meeting in the app's own window and looks for the transcript
+ * and the Export button. These are extras: a failure here is reported but
+ * does not fail the test, because it steps past the first-run setup pages.
+ */
+export async function lookAtMeetingPage(app, report, artifacts, meeting, rows, options, timing = {}) {
+  const extra = { required: false };
+  try {
+    const model = await app.invoke('builtin_ai_get_recommended_model');
+    await app.invoke('complete_onboarding', { model });
+    await app.navigate(`/meeting-details?id=${encodeURIComponent(meeting.id)}`);
+
+    const firstWords = rows.find((row) => row.text.trim())?.text.trim().split(/\s+/).slice(0, 3).join(' ') ?? '';
+    const seen = await waitFor(
+      () =>
+        app.evaluate(
+          `const [selector, words] = arguments;
+           const text = document.body ? document.body.innerText : '';
+           const button = document.querySelector(selector);
+           return button && (!words || text.includes(words)) ? { disabled: button.disabled } : null;`,
+          [EXPORT_BUTTON, firstWords],
+        ),
+      { timeoutMs: options.pageTimeoutMs, intervalMs: options.pollMs, describe: () => 'not found on the meeting page', ...timing },
+    ).catch((error) => ({ error: error.message }));
+
+    await artifacts.screenshot('02-meeting-page');
+    report.check(
+      'The meeting page shows the transcript and the Export button',
+      !seen.error && seen.disabled === false,
+      seen.error ?? (seen.disabled ? 'the Export button is there but switched off' : 'transcript text and an active Export button found'),
+      extra,
+    );
+    if (seen.error) return;
+
+    const formats = await app.evaluate(
+      `const button = document.querySelector(arguments[0]);
+       button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
+       return true;`,
+      [EXPORT_BUTTON],
+    ).then(() =>
+      waitFor(
+        () =>
+          app.evaluate(
+            `const items = [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.innerText.replace(/\\s+/g, ' ').trim());
+             return items.length ? items : null;`,
+          ),
+        { timeoutMs: 10_000, intervalMs: 500, describe: () => 'the format menu did not open', ...timing },
+      ),
+    );
+    await artifacts.screenshot('03-export-formats');
+    report.check('The Export button offers the memo formats', formats.length >= 4, formats.join('; '), extra);
+  } catch (error) {
+    await artifacts.screenshot('02-meeting-page-problem').catch(() => {});
+    report.fail('The meeting page shows the transcript and the Export button', error.message, extra);
+  }
+}
+
+/** The whole flow, from the first page of the freshly installed app. */
+export async function runImportScenario({ app, report, script, options, artifacts, timing = {} }) {
+  const page = await app.waitUntilReady(options.readyTimeoutMs);
+  report.pass('The app window loads its page', `"${page.title}" at ${page.url}`);
+  await artifacts.screenshot('01-first-launch');
+
+  await app.recordEvents(IMPORT_EVENTS).catch((error) => report.note(`App events are not recorded: ${error.message}`));
+
+  await waitFor(async () => (await app.invoke('check_first_launch')) === false, {
+    timeoutMs: options.databaseTimeoutMs,
+    intervalMs: options.pollMs,
+    describe: () => 'the app did not create its database',
+    ...timing,
+  });
+  report.pass('The app creates its database on first launch', 'check_first_launch turned false');
+
+  if (!(await ensureWhisperModel(app, report, options, timing.now))) return;
+
+  const imported = await importAndCheck(app, report, script, options, timing);
+  if (!imported) return;
+
+  await lookAtMeetingPage(app, report, artifacts, imported.meeting, imported.rows, options, timing);
+}
+
+export const DEFAULT_OPTIONS = Object.freeze({
+  model: 'base',
+  spanSecs: 20,
+  title: 'Smoke test meeting',
+  minRows: 2,
+  minCoverage: 0.7,
+  pollMs: 2000,
+  readyTimeoutMs: 120_000,
+  databaseTimeoutMs: 90_000,
+  downloadTimeoutMs: 15 * 60_000,
+  importTimeoutMs: 15 * 60_000,
+  pageTimeoutMs: 45_000,
+});

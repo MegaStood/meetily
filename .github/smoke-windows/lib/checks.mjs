@@ -1,0 +1,151 @@
+// Pure checks on a transcript produced from the synthetic sample script.
+// Nothing here touches the app, the network or the file system.
+
+/** Lower-cased words of a text, without punctuation. */
+export function normalizeWords(text) {
+  return String(text ?? '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}']+/gu, ' ')
+    .split(' ')
+    .filter(Boolean);
+}
+
+/**
+ * True when `keyword` is spoken in `words`. A word that only starts with the
+ * keyword counts too ("receipt" matches "receipts", "thank" matches "thanks").
+ */
+export function hasKeyword(words, keyword) {
+  const wanted = keyword.toLowerCase();
+  return words.some((word) => word === wanted || (wanted.length >= 4 && word.startsWith(wanted)));
+}
+
+/** Problems in the sample script itself; empty when it is usable. */
+export function validateScript(script) {
+  const problems = [];
+  const sentences = script?.sentences;
+  if (!Array.isArray(sentences) || sentences.length < 2) {
+    return ['the script needs at least two sentences'];
+  }
+  sentences.forEach((sentence, index) => {
+    if (!sentence.text || !Array.isArray(sentence.keywords) || sentence.keywords.length === 0) {
+      problems.push(`sentence ${index + 1} needs text and keywords`);
+      return;
+    }
+    for (const keyword of sentence.keywords) {
+      const owners = sentences.filter((other) => hasKeyword(normalizeWords(other.text), keyword));
+      if (owners.length !== 1 || owners[0] !== sentence) {
+        problems.push(`keyword "${keyword}" must occur in sentence ${index + 1} only`);
+      }
+    }
+  });
+  return problems;
+}
+
+/** Share of the script's keywords found anywhere in the transcript rows. */
+export function keywordCoverage(script, rows) {
+  const words = normalizeWords(rows.map((row) => row.text).join(' '));
+  const found = [];
+  const missing = [];
+  for (const sentence of script.sentences) {
+    for (const keyword of sentence.keywords) {
+      (hasKeyword(words, keyword) ? found : missing).push(keyword);
+    }
+  }
+  const total = found.length + missing.length;
+  return { found, missing, total, ratio: total === 0 ? 0 : found.length / total };
+}
+
+/**
+ * For every sentence, the first row that holds one of its keywords (-1 when
+ * none does). In a correctly ordered transcript these never go backwards.
+ */
+export function sentenceRows(script, rows) {
+  const rowWords = rows.map((row) => normalizeWords(row.text));
+  return script.sentences.map((sentence) =>
+    rowWords.findIndex((words) => sentence.keywords.some((keyword) => hasKeyword(words, keyword))),
+  );
+}
+
+/** True when the sentences that were found appear in the order they were spoken. */
+export function inSpokenOrder(sentenceRowIndexes) {
+  const seen = sentenceRowIndexes.filter((index) => index >= 0);
+  return seen.every((index, position) => position === 0 || seen[position - 1] <= index);
+}
+
+/** Problems with the rows' start and end times, in seconds. */
+export function timestampProblems(rows, audioSeconds, toleranceSeconds = 2) {
+  const problems = [];
+  rows.forEach((row, index) => {
+    const { start, end } = row;
+    if (!Number.isFinite(start) || !Number.isFinite(end)) {
+      problems.push(`row ${index + 1} has no start or end time`);
+      return;
+    }
+    if (start < 0 || end < start) {
+      problems.push(`row ${index + 1} runs from ${start} s to ${end} s`);
+    }
+    if (index > 0 && Number.isFinite(rows[index - 1].start) && start < rows[index - 1].start) {
+      problems.push(`row ${index + 1} starts before row ${index}`);
+    }
+    if (Number.isFinite(audioSeconds) && end > audioSeconds + toleranceSeconds) {
+      problems.push(`row ${index + 1} ends at ${end} s, after the audio (${audioSeconds} s)`);
+    }
+  });
+  return problems;
+}
+
+/** Longest row in seconds (0 for no rows). */
+export function longestRowSeconds(rows) {
+  return rows.reduce((longest, row) => Math.max(longest, row.end - row.start), 0);
+}
+
+/**
+ * All transcript checks in one place. Each result is
+ * `{ name, ok, detail }`; the transcript passes when every `ok` is true.
+ */
+export function evaluateTranscript(script, rows, options = {}) {
+  const {
+    audioSeconds = Number.NaN,
+    minRows = 2,
+    minCoverage = 0.7,
+    maxRowSeconds = Number.POSITIVE_INFINITY,
+    rowSlackSeconds = 1.5,
+  } = options;
+
+  const coverage = keywordCoverage(script, rows);
+  const order = sentenceRows(script, rows);
+  const times = timestampProblems(rows, audioSeconds);
+  const longest = longestRowSeconds(rows);
+
+  return [
+    {
+      name: 'The audio was split into several transcript rows',
+      ok: rows.length >= minRows,
+      detail: `${rows.length} rows (at least ${minRows} expected)`,
+    },
+    {
+      name: 'The spoken words were recognised',
+      ok: coverage.ratio >= minCoverage,
+      detail:
+        `${coverage.found.length} of ${coverage.total} keywords found` +
+        (coverage.missing.length ? `; missing: ${coverage.missing.join(', ')}` : ''),
+    },
+    {
+      name: 'The sentences appear in the order they were spoken',
+      ok: inSpokenOrder(order) && order.some((index) => index >= 0),
+      detail: `first row of each sentence: ${order.map((index) => (index < 0 ? '?' : index + 1)).join(' ')}`,
+    },
+    {
+      name: 'Row times are in order and inside the recording',
+      ok: times.length === 0,
+      detail: times.length ? times.join('; ') : 'all rows have valid start and end times',
+    },
+    {
+      name: 'No row is longer than the requested piece length',
+      ok: longest <= maxRowSeconds + rowSlackSeconds,
+      detail: Number.isFinite(maxRowSeconds)
+        ? `longest row ${longest.toFixed(1)} s (limit ${maxRowSeconds} s)`
+        : `longest row ${longest.toFixed(1)} s (no limit set)`,
+    },
+  ];
+}

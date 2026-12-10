@@ -1,0 +1,57 @@
+# Windows installer smoke test
+
+Checks a Windows build on a clean GitHub machine, without a person at the
+keyboard. It runs in the workflow `.github/workflows/smoke-windows.yml`.
+
+## What it checks
+
+1. **Install and start** (`install-and-launch.mjs`)
+   - the `.msi` installs silently, puts the app in place and uninstalls again;
+   - the setup `.exe` installs silently, with `llama-helper.exe` and
+     `ffmpeg.exe` next to the app;
+   - the app starts and is still running after 20 seconds.
+2. **Import with audio splitting** (`import-smoke.mjs`)
+   - the installed app is started through Microsoft Edge WebDriver, so the test
+     can call the same commands the app's own pages call;
+   - the app creates its database and downloads the Whisper `base` model itself;
+   - a synthetic recording is imported with "Split at pauses" set to 20 s;
+   - the transcript must have several rows, contain at least 70 % of the
+     script's keywords, keep the spoken order, and have row times inside the
+     recording with no row longer than the requested piece;
+   - extra, reported but not required: the meeting page shows the transcript
+     and the Export button with its formats (screenshots are saved).
+
+The recording is made on the test machine by `make-sample.ps1`: the Windows
+text-to-speech voice reads `sample-script.json`, with pauses of known length
+between the sentences. No real recording or transcript is involved.
+
+## What it does not check
+
+- GPU transcription: GitHub's machines have no GPU, so Whisper runs on the CPU.
+- Saving a memo file: the Export button opens a Windows "Save as" window that
+  the test does not operate.
+- Recording from a microphone, Parakeet, summaries, other languages than English.
+- How the app looks beyond the saved screenshots.
+
+## How to run it
+
+- A push to a `feature/**` branch whose commit message contains `[win-build]`
+  builds the installers and then runs this test on them.
+- A push whose message contains `[win-smoke]` (and not `[win-build]`) tests
+  the newest successful build of that branch again, which takes a few minutes.
+
+The job summary shows every check. The uploaded `smoke-windows-…` file holds
+the reports, the screenshots, the driver log, the app's own logs and the
+sample recording.
+
+## Layout
+
+| File | Purpose |
+| --- | --- |
+| `lib/checks.mjs` | pure checks on a transcript |
+| `lib/scenario.mjs` | the steps taken inside the app |
+| `lib/tauri-app.mjs` | calling the app's commands through a WebDriver session |
+| `lib/webdriver.mjs` | small WebDriver client |
+| `lib/edge-driver.mjs`, `lib/windows.mjs`, `lib/installer.mjs` | Windows specifics |
+| `lib/report.mjs` | the summary table |
+| `test/*.test.mjs` | unit tests; they run anywhere: `node --test ".github/smoke-windows/test/*.test.mjs"` |

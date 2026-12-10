@@ -1,0 +1,46 @@
+{
+  "description": "Synthetic meeting script for the Windows smoke test. It is spoken by the Windows text-to-speech voice on the test machine, so no real recording is involved. Each keyword occurs in exactly one sentence, which lets the test tell the sentences apart in the transcript.",
+  "language": "en",
+  "sentences": [
+    {
+      "text": "Good morning everyone and welcome to the weekly planning meeting. Today we will review the project schedule and the marketing budget.",
+      "pause_ms": 1500,
+      "keywords": ["morning", "welcome", "planning", "schedule", "marketing", "budget"]
+    },
+    {
+      "text": "The engineering team finished the new search feature last Friday, and the first customers will receive the update before the end of this month.",
+      "pause_ms": 700,
+      "keywords": ["engineering", "search", "feature", "friday", "customers", "update"]
+    },
+    {
+      "text": "Our warehouse in Singapore reported a delay, because the delivery trucks were blocked by heavy rain for almost three days.",
+      "pause_ms": 2200,
+      "keywords": ["warehouse", "singapore", "delay", "delivery", "trucks", "rain"]
+    },
+    {
+      "text": "Please remember to send your travel receipts to the finance department, so that the payments can be approved without another reminder.",
+      "pause_ms": 300,
+      "keywords": ["remember", "travel", "receipts", "finance", "department", "payments"]
+    },
+    {
+      "text": "The design group suggested a simpler home page with a large picture, a short headline, and only one green button.",
+      "pause_ms": 1500,
+      "keywords": ["design", "simpler", "picture", "headline", "green", "button"]
+    },
+    {
+      "text": "Next quarter we plan to open a small office in Toronto, and we are looking for an experienced manager to lead it.",
+      "pause_ms": 900,
+      "keywords": ["quarter", "office", "toronto", "experienced", "manager"]
+    },
+    {
+      "text": "Several people asked for better coffee in the kitchen, and the new machine should arrive on Wednesday afternoon.",
+      "pause_ms": 2500,
+      "keywords": ["coffee", "kitchen", "machine", "arrive", "wednesday", "afternoon"]
+    },
+    {
+      "text": "Thank you all for your time. The next meeting will take place on Monday, and the notes will be shared by email tonight.",
+      "pause_ms": 0,
+      "keywords": ["thank", "monday", "notes", "shared", "email", "tonight"]
+    }
+  ]
+}

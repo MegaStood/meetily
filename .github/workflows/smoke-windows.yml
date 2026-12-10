@@ -1,0 +1,144 @@
+name: "Smoke Test - Windows installer"
+
+# Installs the Windows build on a clean GitHub machine, starts it, and imports
+# a synthetic recording with audio splitting switched on.
+# Scripts and details: .github/smoke-windows/README.md
+
+on:
+  # Forks: a push to a feature branch tests the newest installers built on
+  # that branch when the commit message contains "[win-smoke]". A push that
+  # asks for a build ("[win-build]") is tested by the build workflow itself.
+  push:
+    branches:
+      - 'feature/**'
+  workflow_dispatch:
+    inputs:
+      build-run-id:
+        description: 'Run id of the "Build and Test - Windows" run to test (empty: newest successful run on this branch)'
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      build-run-id:
+        description: 'Run id whose installers are tested'
+        required: true
+        type: string
+
+concurrency:
+  group: smoke-windows-${{ github.ref }}-${{ inputs.build-run-id || 'newest' }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Install, start and import (Windows x64)
+    if: ${{ inputs.build-run-id != '' || github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[win-smoke]') && !contains(github.event.head_commit.message, '[win-build]')) }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Choose the work folders
+        shell: pwsh
+        run: |
+          "SMOKE_OUT=$(Join-Path $env:RUNNER_TEMP 'smoke-out')" >> $env:GITHUB_ENV
+          "SMOKE_SAMPLE=$(Join-Path $env:RUNNER_TEMP 'smoke-sample\weekly-planning-meeting.wav')" >> $env:GITHUB_ENV
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Unit tests of the smoke test
+        shell: bash
+        run: node --test ".github/smoke-windows/test/*.test.mjs"
+
+      - name: Find the installer build
+        id: build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_RUN: ${{ inputs.build-run-id }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          run_id="$REQUESTED_RUN"
+          if [ -z "$run_id" ]; then
+            run_id=$(gh api "repos/$REPO/actions/workflows/build-windows.yml/runs?branch=$BRANCH&status=success&per_page=1" \
+              --jq '.workflow_runs[0].id // empty')
+          fi
+          if [ -z "$run_id" ]; then
+            echo "::error::No successful Windows build found on $BRANCH. Push a commit with [win-build] first."
+            exit 1
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          gh api "repos/$REPO/actions/runs/$run_id" \
+            --jq '"Installers under test: build run [\(.id)](\(.html_url)), commit `\(.head_sha[0:7])` on `\(.head_branch)`.\n"' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Download the installers
+        id: download
+        uses: actions/download-artifact@v4
+        with:
+          pattern: meetily-windows-x64-*
+          merge-multiple: true
+          path: ${{ runner.temp }}\installers
+          run-id: ${{ steps.build.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Speak the sample recording
+        id: sample
+        # Windows PowerShell (not pwsh) has the text-to-speech classes built in.
+        shell: powershell
+        run: |
+          .\.github\smoke-windows\make-sample.ps1 `
+            -ScriptJson .\.github\smoke-windows\sample-script.json `
+            -OutWav $env:SMOKE_SAMPLE
+
+      - name: Install and start
+        id: install
+        if: ${{ !cancelled() && steps.download.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          node .github/smoke-windows/install-and-launch.mjs `
+            --bundles (Join-Path $env:RUNNER_TEMP 'installers') `
+            --out $env:SMOKE_OUT
+
+      - name: Import with audio splitting
+        # Runs whenever the app got installed, also when an earlier check failed.
+        if: ${{ !cancelled() && steps.install.outputs.app_exe != '' && steps.sample.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          node .github/smoke-windows/import-smoke.mjs `
+            --app-exe "${{ steps.install.outputs.app_exe }}" `
+            --sample $env:SMOKE_SAMPLE `
+            --out $env:SMOKE_OUT
+
+      - name: Collect the app logs
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:SMOKE_OUT | Out-Null
+          foreach ($base in @($env:APPDATA, $env:LOCALAPPDATA)) {
+            $logs = Join-Path $base 'com.meetily.ai\logs'
+            if (Test-Path $logs) {
+              $target = Join-Path $env:SMOKE_OUT ("app-logs-" + (Split-Path -Leaf $base))
+              Copy-Item -Path $logs -Destination $target -Recurse -Force
+              Write-Host "Copied $logs"
+            }
+          }
+          if (Test-Path $env:SMOKE_SAMPLE) { Copy-Item $env:SMOKE_SAMPLE $env:SMOKE_OUT }
+          Get-ChildItem -Recurse $env:SMOKE_OUT | Select-Object FullName, Length | Format-Table -AutoSize
+
+      - name: Upload report, screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\smoke-out
+          if-no-files-found: warn
+          retention-days: 30

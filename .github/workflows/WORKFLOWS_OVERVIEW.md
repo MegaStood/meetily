@@ -182,6 +182,17 @@ This document provides a quick overview of all available CI/CD workflows in this
 
 ---
 
+### 9. **smoke-windows.yml** - Windows Installer Smoke Test
+**Purpose:** Install a Windows build on a clean runner, start it, and import a synthetic recording
+
+**When to use:**
+- After a fork build (`[win-build]` in the commit message runs it automatically)
+- To re-test the newest build of a feature branch (`[win-smoke]` in the commit message)
+
+**Details:** [`.github/smoke-windows/README.md`](../smoke-windows/README.md)
+
+---
+
 ## How to Run Workflows
 
 1. **Go to Actions tab** in GitHub repository
