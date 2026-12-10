@@ -33,6 +33,9 @@ export const SPLITTER_SPAN_DEFAULT_SECS = 60;
 /** Whisper reads audio 30 s at a time, so the native side limits its pieces to this. */
 export const WHISPER_MAX_SPAN_SECS = 30;
 
+/** Qwen3-ASR holds two minutes of audio and its text at once. */
+export const QWEN_ASR_MAX_SPAN_SECS = 120;
+
 export const AUDIO_SPLITTER_CHOICE_KEY = 'audioSplitterChoice';
 
 export const DEFAULT_SPLITTER_CHOICE: SplitterChoice = {
@@ -71,7 +74,9 @@ export function toSplitterConfig(choice: SplitterChoice): SplitterConfig | null 
 /** The longest piece the chosen model will really get, in seconds. */
 export function effectiveSpanSecs(choice: SplitterChoice, provider: string | null | undefined): number {
   const requested = clampSpanSecs(choice.spanSecs);
-  return provider === 'parakeet' ? requested : Math.min(requested, WHISPER_MAX_SPAN_SECS);
+  if (provider === 'parakeet') return requested;
+  if (provider === 'qwen-asr') return Math.min(requested, QWEN_ASR_MAX_SPAN_SECS);
+  return Math.min(requested, WHISPER_MAX_SPAN_SECS);
 }
 
 export function readSplitterChoice(): SplitterChoice {

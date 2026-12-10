@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { RefreshCw, Globe, Loader2, AlertCircle, CheckCircle2, X, Cpu } from 'lucide-react';
+import { RefreshCw, Loader2, AlertCircle, CheckCircle2, X, Cpu } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -20,10 +20,15 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
 import { useConfig } from '@/contexts/ConfigContext';
-import { LANGUAGES } from '@/constants/languages';
 import { useTranscriptionModels, ModelOption } from '@/hooks/useTranscriptionModels';
 import Analytics from '@/lib/analytics';
 import { AudioSplitterOptions } from '../AudioSplitterOptions';
+import { TranscriptionLanguageField } from '../TranscriptionLanguageField';
+import { GlossaryField } from '../GlossaryField';
+import { QwenAsrModelCard } from '../QwenAsrModelCard';
+import { languageToSend } from '@/lib/transcription-language';
+import { glossaryToSend, readGlossary, writeGlossary } from '@/lib/glossary';
+import { findModel, modelOptionLabel, writeLastModelKey } from '@/lib/transcription-models';
 import {
   DEFAULT_SPLITTER_CHOICE,
   SplitterChoice,
@@ -72,6 +77,7 @@ export function RetranscribeDialog({
   const [error, setError] = useState<string | null>(null);
   const [selectedLang, setSelectedLang] = useState(selectedLanguage || 'auto');
   const [splitterChoice, setSplitterChoice] = useState<SplitterChoice>(DEFAULT_SPLITTER_CHOICE);
+  const [glossary, setGlossary] = useState('');
 
   // Use centralized model fetching hook
   const {
@@ -93,15 +99,14 @@ export function RetranscribeDialog({
   const prevOpenRef = useRef(false);
 
   // Helper to get selected model details (memoized)
-  const selectedModelDetails = useMemo((): ModelOption | undefined => {
-    if (!selectedModelKey) return undefined;
-    const colonIndex = selectedModelKey.indexOf(':');
-    if (colonIndex === -1) return undefined;
-    const provider = selectedModelKey.slice(0, colonIndex);
-    const name = selectedModelKey.slice(colonIndex + 1);
-    return availableModels.find(m => m.provider === provider && m.name === name);
-  }, [selectedModelKey, availableModels]);
+  const selectedModelDetails = useMemo(
+    (): ModelOption | undefined => findModel(availableModels, selectedModelKey),
+    [selectedModelKey, availableModels]
+  );
   const isParakeetModel = selectedModelDetails?.provider === 'parakeet';
+  // A Qwen3-ASR model that is not on this computer yet: it is offered for
+  // download below the model list, and the start waits for it.
+  const modelNeedsDownload = selectedModelDetails?.needsDownload === true;
 
   useEffect(() => {
     if (isParakeetModel && selectedLang !== 'auto') {
@@ -122,6 +127,7 @@ export function RetranscribeDialog({
       setError(null);
       setSelectedLang(selectedLanguage || 'auto');
       setSplitterChoice(readSplitterChoice());
+      setGlossary(readGlossary());
 
       // Fetch available models using centralized hook
       fetchModels();
@@ -217,11 +223,13 @@ export function RetranscribeDialog({
     setProgress(null);
 
     writeSplitterChoice(splitterChoice);
+    writeGlossary(glossary);
+    writeLastModelKey(selectedModelKey);
 
     try {
-      const languageToSend = isParakeetModel ? null : selectedLang === 'auto' ? null : selectedLang;
+      const language = languageToSend(selectedModelDetails?.provider, selectedLang);
       await Analytics.track('enhance_transcript_started', {
-        language: isParakeetModel ? 'auto' : (selectedLang === 'auto' ? 'auto' : selectedLang),
+        language: language ?? 'auto',
         model_provider: selectedModelDetails?.provider || '',
         model_name: selectedModelDetails?.name || ''
       });
@@ -229,11 +237,13 @@ export function RetranscribeDialog({
       await invoke('start_retranscription_command', {
         meetingId,
         meetingFolderPath,
-        language: languageToSend,
+        language,
         model: selectedModelDetails?.name || null,
         provider: selectedModelDetails?.provider || null,
         // null keeps the built-in splitting
         splitter: toSplitterConfig(splitterChoice),
+        // names and terms for the speech engine; null sends no hint
+        glossary: glossaryToSend(glossary, selectedModelDetails?.provider),
       });
     } catch (err: any) {
       setIsProcessing(false);
@@ -314,40 +324,14 @@ export function RetranscribeDialog({
         </DialogHeader>
 
         <div className="space-y-4 py-4">
+          {/* Language: each engine has its own list */}
           {!isProcessing && !error && (
-            !isParakeetModel ? (
-              <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <Globe className="h-4 w-4 text-muted-foreground" />
-                  <span className="text-sm font-medium">Language</span>
-                </div>
-                <Select value={selectedLang} onValueChange={setSelectedLang}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue placeholder="Select language" />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-60">
-                    {LANGUAGES.map((lang) => (
-                      <SelectItem key={lang.code} value={lang.code}>
-                        {lang.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <p className="text-xs text-muted-foreground">
-                  Select a specific language to improve accuracy, or use auto-detect
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <Globe className="h-4 w-4 text-muted-foreground" />
-                  <span className="text-sm font-medium">Language</span>
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  Language selection isn't supported for Parakeet. It always uses automatic detection.
-                </p>
-              </div>
-            )
+            <TranscriptionLanguageField
+              provider={selectedModelDetails?.provider}
+              value={selectedLang}
+              onChange={setSelectedLang}
+              helpText="Select a specific language to improve accuracy, or use auto-detect"
+            />
           )}
 
           {!isProcessing && !error && availableModels.length > 0 && (
@@ -363,15 +347,28 @@ export function RetranscribeDialog({
                 <SelectContent>
                   {availableModels.map((model) => (
                     <SelectItem key={`${model.provider}:${model.name}`} value={`${model.provider}:${model.name}`}>
-                      {model.displayName} ({Math.round(model.size_mb)} MB)
+                      {modelOptionLabel(model)}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              <p className="text-xs text-muted-foreground">
-                Choose a transcription model
-              </p>
+              {modelNeedsDownload && selectedModelDetails ? (
+                <QwenAsrModelCard modelName={selectedModelDetails.name} onReady={fetchModels} />
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Choose a transcription model
+                </p>
+              )}
             </div>
+          )}
+
+          {/* Names and terms the engine should expect */}
+          {!isProcessing && !error && (
+            <GlossaryField
+              value={glossary}
+              onChange={setGlossary}
+              provider={selectedModelDetails?.provider}
+            />
           )}
 
           {/* How the audio is cut into pieces for the model */}
@@ -419,7 +416,8 @@ export function RetranscribeDialog({
               <Button
                 onClick={handleStartRetranscription}
                 className="bg-blue-600 hover:bg-blue-700"
-                disabled={!meetingFolderPath}
+                disabled={!meetingFolderPath || modelNeedsDownload}
+                title={modelNeedsDownload ? 'Download the selected model first' : undefined}
               >
                 <RefreshCw className="h-4 w-4 mr-2" />
                 Start Retranscription

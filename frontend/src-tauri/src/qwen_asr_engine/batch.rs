@@ -34,9 +34,7 @@ impl QwenBatch {
             .ok_or_else(|| anyhow!("Unknown Qwen3-ASR model: {}", model.unwrap_or_default()))?;
         let shared = commands::shared().map_err(|message| anyhow!(message))?;
         let files = store::installed_files(&shared.models_dir, spec).ok_or_else(|| {
-            anyhow!(
-                "The Qwen3-ASR model is not downloaded yet. Download it first, then try again."
-            )
+            anyhow!("The Qwen3-ASR model is not downloaded yet. Download it first, then try again.")
         })?;
         Ok(Self::with_engine(
             Arc::clone(&shared.engine),

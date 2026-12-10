@@ -53,7 +53,8 @@ export interface UseImportAudioReturn {
     language?: string | null,
     model?: string | null,
     provider?: string | null,
-    splitter?: SplitterConfig | null
+    splitter?: SplitterConfig | null,
+    glossary?: string | null
   ) => Promise<void>;
   cancelImport: () => Promise<void>;
   reset: () => void;
@@ -211,7 +212,8 @@ export function useImportAudio({
       language?: string | null,
       model?: string | null,
       provider?: string | null,
-      splitter?: SplitterConfig | null
+      splitter?: SplitterConfig | null,
+      glossary?: string | null
     ) => {
       isCancelledRef.current = false;
       setStatus('processing');
@@ -237,6 +239,8 @@ export function useImportAudio({
           provider: provider || null,
           // null keeps the built-in splitting
           splitter: splitter || null,
+          // names and terms for the speech engine; null sends no hint
+          glossary: glossary || null,
         });
       } catch (err: any) {
         setStatus('error');

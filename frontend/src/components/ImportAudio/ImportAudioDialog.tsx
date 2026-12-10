@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Upload,
-  Globe,
   Loader2,
   AlertCircle,
   CheckCircle2,
@@ -35,9 +34,14 @@ import { useConfig } from '@/contexts/ConfigContext';
 import { useImportAudio, ImportResult } from '@/hooks/useImportAudio';
 import { useRouter } from 'next/navigation';
 import { useSidebar } from '../Sidebar/SidebarProvider';
-import { LANGUAGES } from '@/constants/languages';
 import { useTranscriptionModels, ModelOption } from '@/hooks/useTranscriptionModels';
 import { AudioSplitterOptions } from '../AudioSplitterOptions';
+import { TranscriptionLanguageField } from '../TranscriptionLanguageField';
+import { GlossaryField } from '../GlossaryField';
+import { QwenAsrModelCard } from '../QwenAsrModelCard';
+import { languageToSend } from '@/lib/transcription-language';
+import { glossaryToSend, readGlossary, writeGlossary } from '@/lib/glossary';
+import { findModel, modelOptionLabel, writeLastModelKey } from '@/lib/transcription-models';
 import {
   DEFAULT_SPLITTER_CHOICE,
   SplitterChoice,
@@ -87,6 +91,7 @@ export function ImportAudioDialog({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [titleModifiedByUser, setTitleModifiedByUser] = useState(false);
   const [splitterChoice, setSplitterChoice] = useState<SplitterChoice>(DEFAULT_SPLITTER_CHOICE);
+  const [glossary, setGlossary] = useState('');
 
   // Always start as false — represents "dialog has not yet been opened".
   // Do NOT initialize from the `open` prop: if the component mounts with open=true
@@ -149,6 +154,7 @@ export function ImportAudioDialog({
       setSelectedLang(selectedLanguage || 'auto');
       setShowAdvanced(false);
       setSplitterChoice(readSplitterChoice());
+      setGlossary(readGlossary());
 
       // Validate preselected file if provided
       if (preselectedFile) {
@@ -171,21 +177,26 @@ export function ImportAudioDialog({
     }
   }, [fileInfo, title, titleModifiedByUser]);
 
-  const selectedModel = useMemo((): ModelOption | undefined => {
-    if (!selectedModelKey) return undefined;
-    const colonIndex = selectedModelKey.indexOf(':');
-    if (colonIndex === -1) return undefined;
-    const provider = selectedModelKey.slice(0, colonIndex);
-    const name = selectedModelKey.slice(colonIndex + 1);
-    return availableModels.find((m) => m.provider === provider && m.name === name);
-  }, [selectedModelKey, availableModels]);
+  const selectedModel = useMemo(
+    (): ModelOption | undefined => findModel(availableModels, selectedModelKey),
+    [selectedModelKey, availableModels]
+  );
   const isParakeetModel = selectedModel?.provider === 'parakeet';
+  // A Qwen3-ASR model that is not on this computer yet: it is offered for
+  // download in the advanced options, and the import waits for it.
+  const modelNeedsDownload = selectedModel?.needsDownload === true;
 
   useEffect(() => {
     if (isParakeetModel && selectedLang !== 'auto') {
       setSelectedLang('auto');
     }
   }, [isParakeetModel, selectedLang]);
+
+  useEffect(() => {
+    if (modelNeedsDownload) {
+      setShowAdvanced(true);
+    }
+  }, [modelNeedsDownload]);
 
   const handleSelectFile = async () => {
     const info = await selectFile();
@@ -198,13 +209,16 @@ export function ImportAudioDialog({
     if (!fileInfo) return;
 
     writeSplitterChoice(splitterChoice);
+    writeGlossary(glossary);
+    writeLastModelKey(selectedModelKey);
     await startImport(
       fileInfo.path,
       title || fileInfo.filename,
-      isParakeetModel ? null : selectedLang === 'auto' ? null : selectedLang,
+      languageToSend(selectedModel?.provider, selectedLang),
       selectedModel?.name || null,
       selectedModel?.provider || null,
-      toSplitterConfig(splitterChoice)
+      toSplitterConfig(splitterChoice),
+      glossaryToSend(glossary, selectedModel?.provider)
     );
   };
 
@@ -354,37 +368,12 @@ export function ImportAudioDialog({
 
                   {showAdvanced && (
                     <div className="p-3 pt-0 space-y-4 border-t">
-                      {/* Language selector */}
-                      {!isParakeetModel ? (
-                        <div className="space-y-2">
-                          <div className="flex items-center gap-2">
-                            <Globe className="h-4 w-4 text-muted-foreground" />
-                            <span className="text-sm font-medium">Language</span>
-                          </div>
-                          <Select value={selectedLang} onValueChange={setSelectedLang}>
-                            <SelectTrigger className="w-full">
-                              <SelectValue placeholder="Select language" />
-                            </SelectTrigger>
-                            <SelectContent className="max-h-60">
-                              {LANGUAGES.map((lang) => (
-                                <SelectItem key={lang.code} value={lang.code}>
-                                  {lang.name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                      ) : (
-                        <div className="space-y-2">
-                          <div className="flex items-center gap-2">
-                            <Globe className="h-4 w-4 text-muted-foreground" />
-                            <span className="text-sm font-medium">Language</span>
-                          </div>
-                          <p className="text-xs text-muted-foreground">
-                            Language selection isn't supported for Parakeet. It always uses automatic detection.
-                          </p>
-                        </div>
-                      )}
+                      {/* Language selector: each engine has its own list */}
+                      <TranscriptionLanguageField
+                        provider={selectedModel?.provider}
+                        value={selectedLang}
+                        onChange={setSelectedLang}
+                      />
 
                       {/* Model selector */}
                       {availableModels.length > 0 && (
@@ -407,13 +396,23 @@ export function ImportAudioDialog({
                                   key={`${model.provider}:${model.name}`}
                                   value={`${model.provider}:${model.name}`}
                                 >
-                                  {model.displayName} ({Math.round(model.size_mb)} MB)
+                                  {modelOptionLabel(model)}
                                 </SelectItem>
                               ))}
                             </SelectContent>
                           </Select>
+                          {modelNeedsDownload && selectedModel && (
+                            <QwenAsrModelCard modelName={selectedModel.name} onReady={fetchModels} />
+                          )}
                         </div>
                       )}
+
+                      {/* Names and terms the engine should expect */}
+                      <GlossaryField
+                        value={glossary}
+                        onChange={setGlossary}
+                        provider={selectedModel?.provider}
+                      />
 
                       {/* How the audio is cut into pieces for the model */}
                       <AudioSplitterOptions
@@ -464,7 +463,8 @@ export function ImportAudioDialog({
               <Button
                 onClick={handleStartImport}
                 className="bg-blue-600 hover:bg-blue-700"
-                disabled={!fileInfo}
+                disabled={!fileInfo || modelNeedsDownload}
+                title={modelNeedsDownload ? 'Download the selected model first (Advanced Options)' : undefined}
               >
                 <Upload className="h-4 w-4 mr-2" />
                 Import

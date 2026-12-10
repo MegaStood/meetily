@@ -55,6 +55,11 @@ describe('audio splitter choice', () => {
     expect(effectiveSpanSecs(choice, null)).toBe(30);
     expect(effectiveSpanSecs({ mode: 'hybrid', spanSecs: 20 }, 'whisper')).toBe(20);
   });
+
+  test('qwen3-asr keeps the default span and stops at two minutes', () => {
+    expect(effectiveSpanSecs({ mode: 'hybrid', spanSecs: 60 }, 'qwen-asr')).toBe(60);
+    expect(effectiveSpanSecs({ mode: 'hybrid', spanSecs: 300 }, 'qwen-asr')).toBe(120);
+  });
 });
 
 describe('remembering the audio splitter choice', () => {

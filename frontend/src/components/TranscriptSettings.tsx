@@ -7,6 +7,7 @@ import { Label } from './ui/label';
 import { Eye, EyeOff, Lock, Unlock } from 'lucide-react';
 import { ModelManager } from './WhisperModelManager';
 import { ParakeetModelManager } from './ParakeetModelManager';
+import { QwenAsrModelCard } from './QwenAsrModelCard';
 
 
 export interface TranscriptModelProps {
@@ -172,6 +173,18 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
                         </div>
                     )}
 
+
+                    {/* Not a choice for live recording: this engine transcribes imported files */}
+                    <div className="mt-6 border-t pt-4 space-y-2">
+                        <Label className="block text-sm font-medium text-gray-700">
+                            Model for imported files: Qwen3-ASR
+                        </Label>
+                        <p className="text-xs text-gray-500">
+                            Handles Cantonese, Mandarin and English in one meeting. Used by Import Audio and
+                            Retranscribe when you choose it in their Model list, not by live recording.
+                        </p>
+                        <QwenAsrModelCard allowDelete />
+                    </div>
 
                     {requiresApiKey && (
                         <div>

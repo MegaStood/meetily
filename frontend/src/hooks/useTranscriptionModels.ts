@@ -1,17 +1,19 @@
 import { useState, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { QwenAsrAPI } from '@/lib/qwen-asr';
+import {
+  ModelOption,
+  pickDefaultModelKey,
+  qwenAsrModelOptions,
+  readLastModelKey,
+} from '@/lib/transcription-models';
+
+export type { ModelOption } from '@/lib/transcription-models';
 
 export interface RawModelInfo {
   name: string;
   size_mb: number;
   status: 'Available' | 'Missing' | { Downloading: { progress: number } } | { Error: string };
-}
-
-export interface ModelOption {
-  provider: 'whisper' | 'parakeet';
-  name: string;
-  displayName: string;
-  size_mb: number;
 }
 
 interface TranscriptModelConfig {
@@ -20,7 +22,7 @@ interface TranscriptModelConfig {
 }
 
 /**
- * Custom hook for fetching and managing transcription models (Whisper and Parakeet).
+ * Custom hook for fetching and managing transcription models (Whisper, Parakeet and Qwen3-ASR).
  *
  * This hook centralizes the model fetching logic that was previously duplicated
  * in ImportAudioDialog and RetranscribeDialog components.
@@ -77,28 +79,23 @@ export function useTranscriptionModels(transcriptModelConfig: TranscriptModelCon
       console.error('Failed to fetch Parakeet models:', err);
     }
 
+    // Qwen3-ASR models are listed even before they are downloaded: the
+    // dialogs offer the download when one is selected.
+    try {
+      allModels.push(...qwenAsrModelOptions(await QwenAsrAPI.getModels()));
+    } catch (err) {
+      console.error('Failed to fetch Qwen3-ASR models:', err);
+    }
+
     setAvailableModels(allModels);
 
-    // Set default model based on user's saved configuration
-    const configuredProvider = transcriptModelConfig?.provider || '';
-    const configuredModel = transcriptModelConfig?.model || '';
-
-    // Try to match the configured model
-    // Note: 'localWhisper' in config maps to 'whisper' provider in model list
-    const configuredMatch = allModels.find(
-      (m) =>
-        (configuredProvider === 'localWhisper' && m.provider === 'whisper' && m.name === configuredModel) ||
-        (configuredProvider === 'parakeet' && m.provider === 'parakeet' && m.name === configuredModel)
-    );
-
-    // Only set default model if user hasn't manually selected one
+    // Only set default model if user hasn't manually selected one: the model
+    // of the last import or re-transcription, else the configured one, else
+    // the first that is ready to use.
     if (!userSelectedRef.current) {
-      if (configuredMatch) {
-        // Use the configured model if available
-        setSelectedModelKey(`${configuredMatch.provider}:${configuredMatch.name}`);
-      } else if (allModels.length > 0) {
-        // Fall back to first available model
-        setSelectedModelKey(`${allModels[0].provider}:${allModels[0].name}`);
+      const defaultKey = pickDefaultModelKey(allModels, transcriptModelConfig, readLastModelKey());
+      if (defaultKey) {
+        setSelectedModelKey(defaultKey);
       }
     }
 
