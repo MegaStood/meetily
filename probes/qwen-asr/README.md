@@ -50,3 +50,28 @@ Clips are consecutive FLEURS dev utterances cut at an utterance boundary.
   Span length barely moves it (+16 MB from 30 to 120 s at fixed `n_ctx`).
 - Speed: prefill (encoder + prompt) ~0.26 s per audio second; decode ~80 ms/token.
   Q4 quantisation and a GPU (Vulkan) were not tested here.
+
+## Cantonese mixed with English or Mandarin (2026-12-10, 0.1.147)
+
+Error here is scored after converting both sides to Simplified (OpenCC t2s, `scripts/rescore.py`),
+so the Traditional/Simplified choice is not counted as an error.
+"Context" is the system prompt: *This recording may switch between Cantonese, Mandarin and English.
+Transcribe each sentence in the language spoken; do not translate.*
+
+| Clip | Length | Auto | Cantonese | Chinese | Cantonese + context | Chinese + context |
+| --- | --- | --- | --- | --- | --- | --- |
+| MCE, real yue-en code-switching in a sentence | 55 / 109 s | 6.8 / 5.6 % | 5.6 / 5.6 % | 6.8 / 5.9 % | – / 5.9 % | |
+| Spliced yue + cmn sentences (FLEURS) | 50 / 117 s | 5.1 / 4.1 % | 4.0 / 4.1 % | 4.6 / 3.8 % | – / 4.6 % | |
+| Spliced yue + en sentences (FLEURS) | 60 / 106 s | 41 / 40 % | 41 / 51 % | 16 / 17 % | 3.6 / 17.6 % | 3.6 / 10.0 % |
+| ASCEND, real cmn-en conversation | 60 s | 103 % (loop) | | 19 % | | 19 % (auto + context still loops) |
+
+- Mixing **inside sentences** (typical Hong Kong speech, MCE) works in every mode, with English words kept verbatim.
+- Cantonese with Mandarin works in every mode. The script follows the language setting: Cantonese and auto give
+  Traditional with a few stray Simplified characters (户, 雾, 刚), while Chinese gives Simplified. Both keep Cantonese words (嘅, 咗, 佢).
+- **Whole English sentences** between Cantonese sentences get dropped or **translated into Chinese**
+  (auto and Cantonese keep 0-17 of 110 English words). Forcing Chinese helps, and the context prompt fixes it at 60 s.
+  At 106 s, 18-33 % of English words are still lost, so mixed meetings want spans of 60 s or less.
+- Auto detection is unsafe for Mandarin-English: it picks English, translates and loops, even with the context prompt.
+- Caveats: the spliced clips switch at sentence boundaries with a change of speaker, and FLEURS Cantonese is read
+  written-style text, so this is weaker evidence than real meetings. MCE is a training split, and whether Qwen trained on it is unknown.
+  Each setting was run once with greedy decoding.
