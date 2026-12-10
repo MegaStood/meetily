@@ -5,6 +5,7 @@ use crate::audio::decoder::{decode_audio_file, decode_audio_file_with_progress};
 use crate::audio::vad::get_speech_chunks_with_tuning;
 use crate::config::{DEFAULT_WHISPER_MODEL, DEFAULT_PARAKEET_MODEL};
 use crate::parakeet_engine::ParakeetEngine;
+use crate::diarization::{speakers_message, SpeakerEngine};
 use crate::state::AppState;
 use crate::whisper_engine::WhisperEngine;
 use anyhow::{anyhow, Result};
@@ -270,7 +271,7 @@ pub async fn start_import<R: Runtime>(
     provider: Option<String>,
     splitter: Option<SplitterConfig>,
     glossary: Option<String>,
-    speaker_labels: Option<bool>,
+    speakers: Option<SpeakerEngine>,
 ) -> Result<ImportResult> {
     // Acquire guard - ensures flag is cleared even on panic/early return
     let _guard = ImportGuard::acquire().map_err(|e| anyhow!(e))?;
@@ -288,7 +289,7 @@ pub async fn start_import<R: Runtime>(
         provider,
         splitter,
         glossary,
-        speaker_labels,
+        speakers,
     )
     .await;
 
@@ -333,7 +334,7 @@ async fn run_import<R: Runtime>(
     provider: Option<String>,
     splitter: Option<SplitterConfig>,
     glossary: Option<String>,
-    speaker_labels: Option<bool>,
+    speakers: Option<SpeakerEngine>,
 ) -> Result<ImportResult> {
     let source = PathBuf::from(&source_path);
 
@@ -355,7 +356,7 @@ async fn run_import<R: Runtime>(
     // original behaviour. Unusable settings are refused before any work starts.
     // Speaker labels need the pieces cut at changes of speaker, which only a
     // planner does, so asking for labels brings in the default planner.
-    let speaker_labels = speaker_labels.unwrap_or(false);
+    let speaker_labels = speakers.is_some();
     let splitter = resolve_for_engine(splitter_for_speakers(splitter, speaker_labels), engine_kind)?;
 
     // The glossary is a hint for the engine: names and terms to expect.
@@ -552,11 +553,22 @@ async fn run_import<R: Runtime>(
     // Cut the audio into the pieces the engine transcribes. Without a splitter
     // setting these are the VAD segments, with anything over 25 s split at its
     // quietest point (hard cuts at arbitrary positions lose words).
-    let (turns, audio_samples) = if speaker_labels && !speech_segments.is_empty() {
-        emit_progress(&app, "speakers", 29, "Finding who spoke when...");
-        match crate::diarization::find_speakers(&app, audio_samples).await {
-            (Ok(turns), audio) => (Some(turns), audio),
-            (Err(e), audio) => {
+    let (turns, audio_samples) = if let (Some(engine), false) = (speakers, speech_segments.is_empty()) {
+        emit_progress(&app, "speakers", 29, speakers_message(engine));
+        let search = crate::diarization::find_speakers(&app, audio_samples, engine).await;
+        if let Some(reason) = &search.fallback {
+            warn!("Speaker engine: {}", reason);
+            let _ = app.emit(
+                "import-warning",
+                ImportWarning {
+                    warning: "Fast speaker labels were used".to_string(),
+                    details: Some(reason.clone()),
+                },
+            );
+        }
+        match search.turns {
+            Ok(turns) => (Some(turns), search.audio),
+            Err(e) => {
                 warn!("Speaker labels skipped: {}", e);
                 let _ = app.emit(
                     "import-warning",
@@ -568,7 +580,7 @@ async fn run_import<R: Runtime>(
                         )),
                     },
                 );
-                (None, audio)
+                (None, search.audio)
             }
         }
     } else {
@@ -1048,6 +1060,7 @@ pub async fn start_import_audio_command<R: Runtime>(
     splitter: Option<SplitterConfig>,
     glossary: Option<String>,
     speaker_labels: Option<bool>,
+    speaker_engine: Option<SpeakerEngine>,
 ) -> Result<ImportStarted, String> {
     // Check if import is already in progress (guard will be acquired in start_import)
     if IMPORT_IN_PROGRESS.load(Ordering::SeqCst) {
@@ -1065,7 +1078,7 @@ pub async fn start_import_audio_command<R: Runtime>(
             provider,
             splitter,
             glossary,
-            speaker_labels,
+            SpeakerEngine::requested(speaker_labels, speaker_engine),
         )
         .await;
 

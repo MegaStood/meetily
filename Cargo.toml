@@ -52,3 +52,7 @@ opt-level = 3
 
 [profile.dev.package.rustfft]
 opt-level = 3
+
+# The Accurate speaker engine (speakrs) on the processor, as the tests run it.
+[profile.dev.package.speakrs]
+opt-level = 3

@@ -3,7 +3,8 @@
     "resources": {
       "templates": "templates",
       "binaries/onnxruntime": ".",
-      "resources/diarization": "resources/diarization"
+      "resources/diarization": "resources/diarization",
+      "resources/diarization-accurate": "resources/diarization-accurate"
     }
   }
 }

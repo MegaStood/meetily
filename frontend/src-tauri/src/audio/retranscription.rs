@@ -15,6 +15,7 @@ use super::splitter::{
 use super::constants::AUDIO_EXTENSIONS;
 use crate::config::{DEFAULT_WHISPER_MODEL, DEFAULT_PARAKEET_MODEL};
 use crate::parakeet_engine::ParakeetEngine;
+use crate::diarization::{speakers_message, SpeakerEngine};
 use crate::state::AppState;
 use crate::whisper_engine::WhisperEngine;
 use anyhow::{anyhow, Result};
@@ -79,6 +80,15 @@ pub struct RetranscriptionResult {
     pub language: Option<String>,
 }
 
+/// Something the person should know about a re-transcription that still
+/// finishes, such as speaker labels made with another engine than asked for.
+#[derive(Debug, Clone, Serialize)]
+pub struct RetranscriptionWarning {
+    pub meeting_id: String,
+    pub warning: String,
+    pub details: Option<String>,
+}
+
 /// Error during retranscription
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RetranscriptionError {
@@ -106,7 +116,7 @@ pub async fn start_retranscription<R: Runtime>(
     provider: Option<String>,
     splitter: Option<SplitterConfig>,
     glossary: Option<String>,
-    speaker_labels: Option<bool>,
+    speakers: Option<SpeakerEngine>,
 ) -> Result<RetranscriptionResult> {
     // Acquire guard - ensures flag is cleared even on panic/early return
     let _guard = RetranscriptionGuard::acquire().map_err(|e| anyhow!(e))?;
@@ -124,7 +134,7 @@ pub async fn start_retranscription<R: Runtime>(
         provider,
         splitter,
         glossary,
-        speaker_labels,
+        speakers,
     )
     .await;
 
@@ -202,7 +212,7 @@ async fn run_retranscription<R: Runtime>(
     provider: Option<String>,
     splitter: Option<SplitterConfig>,
     glossary: Option<String>,
-    speaker_labels: Option<bool>,
+    speakers: Option<SpeakerEngine>,
 ) -> Result<RetranscriptionResult> {
     let folder_path = PathBuf::from(&meeting_folder_path);
     let audio_path = find_audio_file(&folder_path)?;
@@ -215,7 +225,7 @@ async fn run_retranscription<R: Runtime>(
     // original behaviour. Unusable settings are refused before any work starts.
     // Speaker labels need the pieces cut at changes of speaker, which only a
     // planner does, so asking for labels brings in the default planner.
-    let speaker_labels = speaker_labels.unwrap_or(false);
+    let speaker_labels = speakers.is_some();
     let splitter = resolve_for_engine(splitter_for_speakers(splitter, speaker_labels), engine_kind)?;
 
     // The glossary is a hint for the engine: names and terms to expect.
@@ -351,14 +361,37 @@ async fn run_retranscription<R: Runtime>(
     // Cut the audio into the pieces the engine transcribes. Without a splitter
     // setting these are the VAD segments, with anything over 25 s split at its
     // quietest point (hard cuts at arbitrary positions lose words).
-    let (turns, audio_samples) = if speaker_labels && !speech_segments.is_empty() {
-        emit_progress(&app, &meeting_id, "speakers", 29, "Finding who spoke when...");
-        match crate::diarization::find_speakers(&app, audio_samples).await {
-            (Ok(turns), audio) => (Some(turns), audio),
-            (Err(e), audio) => {
+    let (turns, audio_samples) = if let (Some(engine), false) = (speakers, speech_segments.is_empty()) {
+        emit_progress(&app, &meeting_id, "speakers", 29, speakers_message(engine));
+        let search = crate::diarization::find_speakers(&app, audio_samples, engine).await;
+        if let Some(reason) = &search.fallback {
+            warn!("Speaker engine: {}", reason);
+            let _ = app.emit(
+                "retranscription-warning",
+                RetranscriptionWarning {
+                    meeting_id: meeting_id.clone(),
+                    warning: "Fast speaker labels were used".to_string(),
+                    details: Some(reason.clone()),
+                },
+            );
+        }
+        match search.turns {
+            Ok(turns) => (Some(turns), search.audio),
+            Err(e) => {
                 // Not worth failing the job for: the transcript is still made.
                 warn!("Speaker labels skipped: {}", e);
-                (None, audio)
+                let _ = app.emit(
+                    "retranscription-warning",
+                    RetranscriptionWarning {
+                        meeting_id: meeting_id.clone(),
+                        warning: "Speakers could not be labelled".to_string(),
+                        details: Some(format!(
+                            "The transcript is made without speaker labels. {}",
+                            e
+                        )),
+                    },
+                );
+                (None, search.audio)
             }
         }
     } else {
@@ -862,6 +895,7 @@ pub async fn start_retranscription_command<R: Runtime>(
     splitter: Option<SplitterConfig>,
     glossary: Option<String>,
     speaker_labels: Option<bool>,
+    speaker_engine: Option<SpeakerEngine>,
 ) -> Result<RetranscriptionStarted, String> {
 
     // Check if retranscription is already in progress (guard will be acquired in start_retranscription)
@@ -883,7 +917,7 @@ pub async fn start_retranscription_command<R: Runtime>(
             provider,
             splitter,
             glossary,
-            speaker_labels,
+            SpeakerEngine::requested(speaker_labels, speaker_engine),
         )
         .await;
 

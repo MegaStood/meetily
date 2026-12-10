@@ -1,9 +1,41 @@
-//! Commands for the speaker labels of a stored meeting.
+//! Commands for speaker labels: which engines this machine offers, and the
+//! speakers of a stored meeting.
 
 use log::info;
+use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
 
+use super::gpu::{self, GpuStatus};
 use crate::state::AppState;
+
+/// The speaker engines this machine offers, for the Import and Enhance dialogs.
+/// Fast always works; Accurate needs a ready Nvidia card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeakerEngines {
+    pub accurate_available: bool,
+    /// One line to show next to the Accurate choice.
+    pub accurate_note: String,
+    pub gpu: GpuStatus,
+}
+
+impl SpeakerEngines {
+    pub fn for_status(status: GpuStatus) -> Self {
+        Self {
+            accurate_available: status.is_ready(),
+            accurate_note: status.note(),
+            gpu: status,
+        }
+    }
+}
+
+/// Asks the Nvidia driver once (on a blocking thread) which engines can run.
+#[tauri::command]
+pub async fn get_speaker_engines_command() -> Result<SpeakerEngines, String> {
+    tokio::task::spawn_blocking(|| SpeakerEngines::for_status(gpu::status().clone()))
+        .await
+        .map_err(|e| format!("Could not check the graphics card: {}", e))
+}
 
 /// Longest speaker name accepted, in characters.
 pub const MAX_SPEAKER_NAME_CHARS: usize = 60;
@@ -102,6 +134,20 @@ pub async fn rename_meeting_speaker_command<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engines_offer_accurate_only_with_a_ready_card() {
+        let none = SpeakerEngines::for_status(GpuStatus::NoCard);
+        assert!(!none.accurate_available);
+        assert_eq!(none.accurate_note, "Needs an Nvidia RTX graphics card");
+        let ready =
+            SpeakerEngines::for_status(gpu::judge("NVIDIA GeForce RTX 5070", (12, 0), 12 << 30));
+        assert!(ready.accurate_available);
+        assert_eq!(ready.accurate_note, "Uses your NVIDIA GeForce RTX 5070");
+        let json = serde_json::to_value(&ready).unwrap();
+        assert_eq!(json["accurateAvailable"], true);
+        assert_eq!(json["gpu"]["state"], "ready");
+    }
 
     #[test]
     fn names_are_trimmed_and_checked() {

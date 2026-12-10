@@ -962,6 +962,7 @@ pub fn run() {
             memo_export::export_meeting_memo_command,
             diarization::commands::rename_meeting_speaker_command,
             diarization::commands::get_meeting_speakers_command,
+            diarization::commands::get_speaker_engines_command,
             // Qwen3-ASR models (engine for file import and re-transcription)
             qwen_asr_engine::commands::qwen_asr_get_available_models,
             qwen_asr_engine::commands::qwen_asr_download_model,

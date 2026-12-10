@@ -107,7 +107,8 @@
         ],
         "resources": [
             "templates/*.json",
-            "resources/diarization/*"
+            "resources/diarization/*",
+            "resources/diarization-accurate/*"
         ],
         "externalBin": [
             "binaries/llama-helper",

@@ -58,7 +58,9 @@ pub(crate) async fn unload_engine_after_batch(engine: super::batch_engine::Batch
 }
 
 /// Create transcript segments from transcription results.
-/// Each tuple is (text, start_ms, end_ms) from VAD timestamps.
+/// Each tuple is (text, start_ms, end_ms) from VAD timestamps. The jobs now
+/// use [`segments_from_rows`]; this form is kept for the existing tests.
+#[cfg(test)]
 pub(crate) fn create_transcript_segments(transcripts: &[(String, f64, f64)]) -> Vec<TranscriptSegment> {
     let rows: Vec<TranscriptRow> = transcripts
         .iter()
