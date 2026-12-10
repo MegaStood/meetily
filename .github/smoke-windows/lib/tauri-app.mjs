@@ -1,9 +1,9 @@
-// Talks to a running Tauri app through a WebDriver session: waits for its
-// page, calls its commands and records the events it emits.
+// Talks to a running Tauri app through a session on its page (see cdp.mjs):
+// waits for the page, calls the app's commands and records the events it
+// emits.
 //
 // Commands are started in the page and their result is polled, so a long
-// command (a model download, for instance) never runs into the driver's
-// script time limit.
+// command (a model download, for instance) is not tied to one long request.
 
 const START_COMMAND = `
   const [id, command, payload] = arguments;

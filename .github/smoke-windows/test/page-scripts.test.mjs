@@ -1,5 +1,5 @@
 // Runs the snippets that the test injects into the app's page against a
-// stand-in for that page, the same way WebDriver runs them: as a function
+// stand-in for that page, the same way the session runs them: as a function
 // body whose `arguments` are the values passed along.
 
 import assert from 'node:assert/strict';

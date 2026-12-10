@@ -133,6 +133,15 @@ jobs:
           }
           if (Test-Path $env:SMOKE_SAMPLE) { Copy-Item $env:SMOKE_SAMPLE $env:SMOKE_OUT }
           Get-ChildItem -Recurse $env:SMOKE_OUT | Select-Object FullName, Length | Format-Table -AutoSize
+          # The end of the app's own log, for reading in the job log. The test
+          # machine is fresh and the recording synthetic, so nothing private is in it.
+          Get-ChildItem -Recurse -Path $env:SMOKE_OUT -Filter *.log |
+            Where-Object { $_.FullName -like '*app-logs-*' } |
+            ForEach-Object {
+              Write-Host "::group::$($_.Name) (last 250 lines)"
+              Get-Content -Path $_.FullName -Tail 250
+              Write-Host "::endgroup::"
+            }
 
       - name: Upload report, screenshots and logs
         if: always()

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Drives the installed app through Microsoft Edge WebDriver: first launch,
-// model download, import of the synthetic sample with audio splitting on,
-// and a look at the meeting page. Writes a report, screenshots and logs.
+// Starts the installed app with a debugging connection to its page and takes
+// it through: first launch, model download, import of the synthetic sample
+// with audio splitting on, and a look at the meeting page. Writes a report
+// and screenshots.
 //
 // Usage: node import-smoke.mjs --app-exe <meetily.exe> --sample <wav>
 //          --out <folder> [--script <json>] [--model base] [--span-secs 20]
@@ -11,12 +12,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { startApp, stopApp, waitForDebugger } from './lib/app-process.mjs';
+import { CdpSession, listTargets, pickPageTarget } from './lib/cdp.mjs';
 import { validateScript } from './lib/checks.mjs';
-import { ensureEdgeDriver, startEdgeDriver } from './lib/edge-driver.mjs';
 import { Report } from './lib/report.mjs';
 import { DEFAULT_OPTIONS, runImportScenario } from './lib/scenario.mjs';
 import { TauriApp, waitFor } from './lib/tauri-app.mjs';
-import { WebDriverClient, webview2Capabilities } from './lib/webdriver.mjs';
+import { webviewCommandLines } from './lib/windows.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -29,7 +31,7 @@ function readOptions() {
       script: { type: 'string', default: join(here, 'sample-script.json') },
       model: { type: 'string', default: DEFAULT_OPTIONS.model },
       'span-secs': { type: 'string', default: String(DEFAULT_OPTIONS.spanSecs) },
-      'driver-port': { type: 'string', default: '9515' },
+      'debug-port': { type: 'string', default: '9333' },
     },
   });
   for (const name of ['app-exe', 'sample', 'out']) {
@@ -39,7 +41,7 @@ function readOptions() {
     appExe: resolve(values['app-exe']),
     outDir: resolve(values.out),
     scriptPath: resolve(values.script),
-    driverPort: Number(values['driver-port']),
+    debugPort: Number(values['debug-port']),
     scenario: {
       ...DEFAULT_OPTIONS,
       samplePath: resolve(values.sample),
@@ -57,7 +59,7 @@ async function main() {
   const scriptProblems = validateScript(script);
   if (scriptProblems.length) throw new Error(`sample script: ${scriptProblems.join('; ')}`);
 
-  let driver = null;
+  let process_ = null;
   let session = null;
   const artifacts = {
     async screenshot(name) {
@@ -66,29 +68,30 @@ async function main() {
   };
 
   try {
-    const found = await ensureEdgeDriver({ workDir: options.outDir });
-    report.pass('A matching Microsoft Edge WebDriver is available', found.detail);
+    process_ = startApp(options.appExe, options.debugPort);
+    const version = await waitForDebugger(process_, options.debugPort);
+    report.pass('The installed app starts and its page can be reached', `web view: ${version.Browser ?? 'unknown version'}`);
 
-    driver = startEdgeDriver(found.exe, options.driverPort, join(options.outDir, 'msedgedriver.log'));
-    const client = new WebDriverClient(`http://127.0.0.1:${options.driverPort}`);
-    await waitFor(() => client.isReady(), {
-      timeoutMs: 30_000,
-      intervalMs: 500,
-      describe: () => 'Microsoft Edge WebDriver did not start',
+    const target = await waitFor(async () => pickPageTarget(await listTargets(options.debugPort)), {
+      timeoutMs: 60_000,
+      intervalMs: 1000,
+      describe: () => 'the app opened no page',
     });
-
-    session = await client.newSession(webview2Capabilities(options.appExe));
-    await session.setTimeouts({ script: 60_000, pageLoad: 120_000 });
-    report.pass('The installed app starts under test control', `WebView2 ${session.capabilities.browserVersion ?? 'version unknown'}`);
+    session = await CdpSession.attach(target.webSocketDebuggerUrl);
 
     const app = new TauriApp(session);
     await runImportScenario({ app, report, script, options: options.scenario, artifacts });
   } catch (error) {
     report.fail('The test runs to the end', error.message);
     await artifacts.screenshot('99-at-the-problem').catch(() => {});
+    if (!session) {
+      // Never connected: show how the app's web view was really started.
+      const lines = webviewCommandLines().map((line) => line.slice(0, 700));
+      report.note(lines.length ? `Web view process: \`${lines.join('` and `')}\`` : 'No web view process of the app was running.');
+    }
   } finally {
-    if (session) await session.close().catch(() => {});
-    if (driver) driver.kill();
+    if (session) session.close();
+    stopApp(process_);
   }
 
   report.note(

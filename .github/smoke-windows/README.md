@@ -11,8 +11,9 @@ keyboard. It runs in the workflow `.github/workflows/smoke-windows.yml`.
      `ffmpeg.exe` next to the app;
    - the app starts and is still running after 20 seconds.
 2. **Import with audio splitting** (`import-smoke.mjs`)
-   - the installed app is started through Microsoft Edge WebDriver, so the test
-     can call the same commands the app's own pages call;
+   - the installed app is started with a debugging connection to its page
+     (the DevTools protocol of WebView2, on this machine only), so the test can
+     call the same commands the app's own pages call;
    - the app creates its database and downloads the Whisper `base` model itself;
    - a synthetic recording is imported with "Split at pauses" set to 20 s;
    - the transcript must have several rows, contain at least 70 % of the
@@ -45,7 +46,7 @@ tag in the message of a commit that should not start that job. A new push to a
 branch also cancels a build of that branch that is still running.
 
 The job summary shows every check. The uploaded `smoke-windows-…` file holds
-the reports, the screenshots, the driver log, the app's own logs and the
+the reports, the screenshots, the app's own logs and the
 sample recording.
 
 ## Layout
@@ -54,8 +55,8 @@ sample recording.
 | --- | --- |
 | `lib/checks.mjs` | pure checks on a transcript |
 | `lib/scenario.mjs` | the steps taken inside the app |
-| `lib/tauri-app.mjs` | calling the app's commands through a WebDriver session |
-| `lib/webdriver.mjs` | small WebDriver client |
-| `lib/edge-driver.mjs`, `lib/windows.mjs`, `lib/installer.mjs` | Windows specifics |
+| `lib/tauri-app.mjs` | calling the app's commands from its page |
+| `lib/cdp.mjs`, `lib/app-process.mjs` | starting the app and the DevTools connection to its page |
+| `lib/windows.mjs`, `lib/installer.mjs` | Windows specifics |
 | `lib/report.mjs` | the summary table |
-| `test/*.test.mjs` | unit tests; they run anywhere: `node --test ".github/smoke-windows/test/*.test.mjs"` |
+| `test/*.test.mjs` | unit tests; they run anywhere: `node --test ".github/smoke-windows/test/*.test.mjs"` (set `SMOKE_BROWSER_BIN` to a Chromium-based browser to also test the connection against a real one) |

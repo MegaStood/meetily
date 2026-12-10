@@ -1,7 +1,7 @@
 // Helpers for the Windows side of the smoke test: reading the registry,
-// finding the installed app and matching Microsoft Edge WebDriver to the
-// WebView2 runtime. The parsers are pure; anything that runs a program takes
-// the runner as a parameter so it can be replaced in tests.
+// finding the installed app and reading the task list. The parsers are pure;
+// anything that runs a program takes the runner as a parameter so it can be
+// replaced in tests.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -32,16 +32,6 @@ export function parseRegValue(output, name) {
 export function readRegValue(key, name, runner = run) {
   const result = runner('reg', ['query', key, '/v', name]);
   return result.status === 0 ? parseRegValue(result.stdout, name) : null;
-}
-
-/** First "a.b.c.d" version number in a text, or null. */
-export function parseVersion(text) {
-  const match = String(text).match(/\b(\d+\.\d+\.\d+\.\d+)\b/);
-  return match ? match[1] : null;
-}
-
-export function majorOf(version) {
-  return version ? Number.parseInt(version.split('.')[0], 10) : Number.NaN;
 }
 
 /** Fields of one line of `tasklist /FO CSV` output. */
@@ -100,44 +90,18 @@ export function findInstalledExe(productName, { env = process.env, runner = run,
   return null;
 }
 
-const WEBVIEW2_CLIENT = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
-const WEBVIEW2_KEYS = [
-  `HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\${WEBVIEW2_CLIENT}`,
-  `HKLM\\SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\${WEBVIEW2_CLIENT}`,
-  `HKCU\\Software\\Microsoft\\EdgeUpdate\\Clients\\${WEBVIEW2_CLIENT}`,
-];
-
-/** Version of the installed WebView2 runtime, or null when there is none. */
-export function webview2Version(runner = run) {
-  for (const key of WEBVIEW2_KEYS) {
-    const version = parseVersion(readRegValue(key, 'pv', runner) ?? '');
-    if (version && version !== '0.0.0.0') return version;
-  }
-  return null;
-}
-
-/** Where Microsoft publishes the driver for one exact Edge version. */
-export function edgeDriverDownloadUrl(version) {
-  return `https://msedgedriver.microsoft.com/${version}/edgedriver_win64.zip`;
-}
-
 /**
- * Decides which driver to use: the one already on the machine when it is for
- * the same major version as the WebView2 runtime, otherwise a download of
- * the exact version.
+ * Command lines of the running WebView2 browser processes (not their helper
+ * processes). They show which arguments the web view was really started with.
  */
-export function chooseEdgeDriver({ runtimeVersion, localDriverVersion }) {
-  if (!runtimeVersion) {
-    return { action: 'fail', reason: 'the WebView2 runtime is not installed' };
-  }
-  if (localDriverVersion && majorOf(localDriverVersion) === majorOf(runtimeVersion)) {
-    return { action: 'use-local', reason: `driver ${localDriverVersion} fits WebView2 ${runtimeVersion}` };
-  }
-  return {
-    action: 'download',
-    url: edgeDriverDownloadUrl(runtimeVersion),
-    reason: localDriverVersion
-      ? `driver ${localDriverVersion} does not fit WebView2 ${runtimeVersion}`
-      : 'no driver on this machine',
-  };
+export function parseWebviewCommandLines(output) {
+  return String(output)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /msedgewebview2\.exe/i.test(line) && !/--type=/.test(line));
+}
+
+export function webviewCommandLines(runner = run) {
+  const query = "Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | ForEach-Object { $_.CommandLine }";
+  return parseWebviewCommandLines(runner('powershell', ['-NoProfile', '-Command', query]).stdout);
 }

@@ -2,16 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  chooseEdgeDriver,
-  edgeDriverDownloadUrl,
   findInstalledExe,
   installDirCandidates,
-  majorOf,
   parseCsvLine,
   parseRegValue,
-  parseVersion,
+  parseWebviewCommandLines,
   parseWindowTitle,
-  webview2Version,
+  webviewCommandLines,
 } from '../lib/windows.mjs';
 
 const REG_OUTPUT = [
@@ -26,14 +23,6 @@ test('parseRegValue reads a value and strips quotes', () => {
   assert.equal(parseRegValue(REG_OUTPUT, 'InstallLocation'), 'C:\\Users\\runneradmin\\AppData\\Local\\meetily');
   assert.equal(parseRegValue(REG_OUTPUT, 'displayname'), 'meetily');
   assert.equal(parseRegValue(REG_OUTPUT, 'Missing'), null);
-  assert.equal(parseRegValue('    pv    REG_SZ    131.0.2903.86\r\n', 'pv'), '131.0.2903.86');
-});
-
-test('parseVersion and majorOf', () => {
-  assert.equal(parseVersion('Microsoft Edge WebDriver 131.0.2903.70 (abcdef)'), '131.0.2903.70');
-  assert.equal(parseVersion('no version here'), null);
-  assert.equal(majorOf('131.0.2903.70'), 131);
-  assert.ok(Number.isNaN(majorOf(null)));
 });
 
 test('parseCsvLine handles quotes and commas inside fields', () => {
@@ -80,25 +69,26 @@ test('findInstalledExe uses the uninstall entry, then the usual folders', () => 
   assert.equal(findInstalledExe('meetily', { env, runner: noRegistry, exists: () => false }), null);
 });
 
-test('webview2Version reads the first key that has a real version', () => {
-  const answers = [
-    { status: 0, stdout: '    pv    REG_SZ    0.0.0.0\r\n' },
-    { status: 1, stdout: '' },
-    { status: 0, stdout: '    pv    REG_SZ    131.0.2903.86\r\n' },
-  ];
-  assert.equal(webview2Version(() => answers.shift()), '131.0.2903.86');
-  assert.equal(webview2Version(() => ({ status: 1, stdout: '' })), null);
+test('parseWebviewCommandLines keeps the browser process and drops its helpers', () => {
+  const output = [
+    '"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\131.0\\msedgewebview2.exe" --embedded-browser-webview=1 --remote-debugging-port=9333',
+    '"C:\\...\\msedgewebview2.exe" --type=renderer --lang=en-US',
+    '"C:\\...\\msedgewebview2.exe" --type=gpu-process',
+    '',
+  ].join('\r\n');
+  const lines = parseWebviewCommandLines(output);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /--remote-debugging-port=9333/);
+  assert.deepEqual(parseWebviewCommandLines(''), []);
 });
 
-test('chooseEdgeDriver uses a fitting local driver and downloads otherwise', () => {
-  assert.equal(chooseEdgeDriver({ runtimeVersion: null, localDriverVersion: '131.0.1.1' }).action, 'fail');
-  assert.equal(
-    chooseEdgeDriver({ runtimeVersion: '131.0.2903.86', localDriverVersion: '131.0.2903.70' }).action,
-    'use-local',
-  );
-  const older = chooseEdgeDriver({ runtimeVersion: '132.0.2957.115', localDriverVersion: '131.0.2903.70' });
-  assert.equal(older.action, 'download');
-  assert.equal(older.url, edgeDriverDownloadUrl('132.0.2957.115'));
-  assert.match(older.url, /^https:\/\/msedgedriver\.microsoft\.com\/132\.0\.2957\.115\/edgedriver_win64\.zip$/);
-  assert.equal(chooseEdgeDriver({ runtimeVersion: '132.0.2957.115', localDriverVersion: null }).action, 'download');
+test('webviewCommandLines asks Windows for the web view processes', () => {
+  const calls = [];
+  const runner = (command, args) => {
+    calls.push([command, ...args]);
+    return { status: 0, stdout: 'x\\msedgewebview2.exe --embedded-browser-webview=1\r\n' };
+  };
+  assert.deepEqual(webviewCommandLines(runner), ['x\\msedgewebview2.exe --embedded-browser-webview=1']);
+  assert.equal(calls[0][0], 'powershell');
+  assert.match(calls[0].at(-1), /Win32_Process/);
 });
