@@ -183,7 +183,7 @@ This document provides a quick overview of all available CI/CD workflows in this
 ---
 
 ### 9. **smoke-windows.yml** - Windows Installer Smoke Test
-**Purpose:** Install a Windows build on a clean runner, start it, and import a synthetic recording with audio splitting (speech engine: Parakeet, which runs on the processor; the runner has no graphics driver for Whisper)
+**Purpose:** Install a Windows build on a clean runner, start it, and import a synthetic recording with audio splitting: once with Parakeet and once with Qwen3-ASR (its model is downloaded by the app; a glossary is compared). Both run on the processor; the runner has no graphics driver for Whisper
 
 **When to use:**
 - After a fork build (`[win-build]` in the commit message runs it automatically)

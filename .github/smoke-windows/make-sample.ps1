@@ -10,7 +10,9 @@
 #>
 param(
   [Parameter(Mandatory = $true)][string]$ScriptJson,
-  [Parameter(Mandatory = $true)][string]$OutWav
+  [Parameter(Mandatory = $true)][string]$OutWav,
+  # A recording shorter than this is treated as a failure of the voice.
+  [int]$MinSeconds = 30
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,4 +56,4 @@ $bytes = (Get-Item $OutWav).Length
 # 16 kHz * 2 bytes per sample, after a 44 byte header.
 $seconds = [math]::Round(($bytes - 44) / 32000, 1)
 Write-Host "Wrote $OutWav ($bytes bytes, about $seconds s)"
-if ($seconds -lt 30) { throw "The recording is only $seconds s long; expected more than 30 s." }
+if ($seconds -lt $MinSeconds) { throw "The recording is only $seconds s long; expected more than $MinSeconds s." }

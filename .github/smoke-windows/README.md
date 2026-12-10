@@ -28,6 +28,24 @@ keyboard. It runs in the workflow `.github/workflows/smoke-windows.yml`.
      recording with no row longer than the requested piece;
    - extra, reported but not required: the meeting page shows the transcript
      and the Export button with its formats (screenshots are saved).
+3. **Import with Qwen3-ASR and a glossary** (`import-smoke.mjs --engine qwen`)
+   - the app downloads the Qwen3-ASR model (two files, 2.4 GB) itself and
+     checks their sizes and SHA-256;
+   - the same sample is imported with it, language English, with the same
+     checks on the transcript as above. The model runs in `llama-helper.exe`,
+     which the Windows build makes for the processor, so no graphics card is
+     involved;
+   - extra, reported but not required: a second short recording full of
+     unusual names (`glossary-script.json`) is imported without and with a
+     glossary of those names, and the report shows how the names were written
+     each time.
+4. **Speech helper with models in a non-English folder** (`helper-check.mjs`)
+   - `llama-helper.exe` is started directly and loads the downloaded model
+     from a folder named in Chinese and accented characters, as it would be
+     below a Windows user name with such characters. llama.cpp opens the audio
+     encoder file through a narrow-character path, which the helper prepares
+     for at start. It must transcribe the first 25 s of the sample; the report
+     gives the time the work took per second of audio.
 
 The recording is made on the test machine by `make-sample.ps1`: the Windows
 text-to-speech voice reads `sample-script.json`, with pauses of known length
@@ -46,6 +64,9 @@ between the sentences. No real recording or transcript is involved.
   the test with it.
 - Saving a memo file: the Export button opens a Windows "Save as" window that
   the test does not operate.
+- Qwen3-ASR on a graphics card, and Cantonese, Mandarin or mixed speech: the
+  Windows voice of the test machine speaks English only.
+- The glossary with Whisper (Whisper cannot run here, see above).
 - Recording from a microphone, summaries, other languages than English.
 - How the app looks beyond the saved screenshots.
 
@@ -76,6 +97,7 @@ app printed. A page that stops answering is reported after 20 s as such.
 | --- | --- |
 | `lib/checks.mjs` | pure checks on a transcript |
 | `lib/scenario.mjs` | the steps taken inside the app |
+| `lib/helper-check.mjs` | reading the sample, the request for the helper and judging its answer |
 | `lib/tauri-app.mjs` | calling the app's commands from its page |
 | `lib/cdp.mjs`, `lib/app-process.mjs` | starting the app and the DevTools connection to its page |
 | `lib/windows.mjs`, `lib/installer.mjs` | Windows specifics |

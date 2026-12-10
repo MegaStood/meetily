@@ -1,7 +1,8 @@
 name: "Smoke Test - Windows installer"
 
 # Installs the Windows build on a clean GitHub machine, starts it, and imports
-# a synthetic recording with audio splitting switched on.
+# a synthetic recording with audio splitting switched on: once with Parakeet,
+# once with Qwen3-ASR (model downloaded by the app, glossary compared).
 # Scripts and details: .github/smoke-windows/README.md
 
 on:
@@ -47,6 +48,7 @@ jobs:
         run: |
           "SMOKE_OUT=$(Join-Path $env:RUNNER_TEMP 'smoke-out')" >> $env:GITHUB_ENV
           "SMOKE_SAMPLE=$(Join-Path $env:RUNNER_TEMP 'smoke-sample\weekly-planning-meeting.wav')" >> $env:GITHUB_ENV
+          "SMOKE_NAMES_SAMPLE=$(Join-Path $env:RUNNER_TEMP 'smoke-sample\project-names.wav')" >> $env:GITHUB_ENV
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -98,6 +100,11 @@ jobs:
           .\.github\smoke-windows\make-sample.ps1 `
             -ScriptJson .\.github\smoke-windows\sample-script.json `
             -OutWav $env:SMOKE_SAMPLE
+          # A second, short recording full of unusual names, for the glossary.
+          .\.github\smoke-windows\make-sample.ps1 `
+            -ScriptJson .\.github\smoke-windows\glossary-script.json `
+            -OutWav $env:SMOKE_NAMES_SAMPLE `
+            -MinSeconds 10
 
       - name: Install and start
         id: install
@@ -121,6 +128,33 @@ jobs:
             --sample $env:SMOKE_SAMPLE `
             --out $env:SMOKE_OUT `
             --engine parakeet
+
+      - name: Import with Qwen3-ASR and a glossary
+        # The app downloads the Qwen3-ASR model (2.4 GB) itself, imports the
+        # same sample with it, and then imports a recording of unusual names
+        # without and with a glossary. The helper that runs the model is built
+        # for the processor, so no graphics card is needed.
+        if: ${{ !cancelled() && steps.install.outputs.app_exe != '' && steps.sample.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          node .github/smoke-windows/import-smoke.mjs `
+            --app-exe "${{ steps.install.outputs.app_exe }}" `
+            --sample $env:SMOKE_SAMPLE `
+            --out (Join-Path $env:SMOKE_OUT 'qwen') `
+            --engine qwen `
+            --title "Smoke test meeting (Qwen3-ASR)" `
+            --glossary-sample $env:SMOKE_NAMES_SAMPLE
+
+      - name: Speech helper with models in a non-English folder
+        # Talks to the helper directly, with the model the step before
+        # downloaded, from a folder named in Chinese and accented characters.
+        if: ${{ !cancelled() && steps.install.outputs.app_exe != '' && steps.sample.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          node .github/smoke-windows/helper-check.mjs `
+            --app-exe "${{ steps.install.outputs.app_exe }}" `
+            --sample $env:SMOKE_SAMPLE `
+            --out (Join-Path $env:SMOKE_OUT 'helper')
 
       - name: Describe the graphics of the test machine
         # The installers are built for graphics cards (Vulkan) and this machine
@@ -166,13 +200,15 @@ jobs:
               Write-Host "Copied $logs"
             }
           }
-          if (Test-Path $env:SMOKE_SAMPLE) { Copy-Item $env:SMOKE_SAMPLE $env:SMOKE_OUT }
+          foreach ($sample in @($env:SMOKE_SAMPLE, $env:SMOKE_NAMES_SAMPLE)) {
+            if (Test-Path $sample) { Copy-Item $sample $env:SMOKE_OUT }
+          }
           Get-ChildItem -Recurse $env:SMOKE_OUT | Select-Object FullName, Length | Format-Table -AutoSize
           # The end of the app's own log and of what it printed, for reading in
           # the job log. The test machine is fresh and the recording synthetic,
           # so nothing private is in them.
           Get-ChildItem -Recurse -Path $env:SMOKE_OUT -Filter *.log |
-            Where-Object { $_.FullName -like '*app-logs-*' -or $_.Name -eq 'app-output.log' } |
+            Where-Object { $_.FullName -like '*app-logs-*' -or $_.Name -eq 'app-output.log' -or $_.Name -eq 'helper-output.log' } |
             ForEach-Object {
               Write-Host "::group::$($_.Name) (last 250 lines)"
               Get-Content -Path $_.FullName -Tail 250

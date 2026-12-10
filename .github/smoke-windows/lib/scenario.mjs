@@ -3,7 +3,7 @@
 // `navigate` and `evaluate`, so the whole flow can be tested with a fake app.
 
 import { CdpError, PageSilent } from './cdp.mjs';
-import { evaluateTranscript, wordAccuracy } from './checks.mjs';
+import { evaluateTranscript, glossaryHits, wordAccuracy } from './checks.mjs';
 import { sleep, waitFor } from './tauri-app.mjs';
 
 export const IMPORT_EVENTS = ['import-progress', 'import-warning', 'import-error', 'import-complete'];
@@ -34,6 +34,8 @@ function statusOf(model) {
  * models. Parakeet is the app's default engine and runs on the processor.
  * Whisper in a Vulkan build needs a graphics card with a Vulkan driver: on a
  * machine without one the app ends as soon as Whisper starts.
+ * Qwen3-ASR runs in the app's helper process; its model (2.4 GB) is
+ * downloaded by the app on first use.
  */
 export const ENGINES = Object.freeze({
   parakeet: Object.freeze({
@@ -53,6 +55,16 @@ export const ENGINES = Object.freeze({
     list: 'whisper_get_available_models',
     download: 'whisper_download_model',
     sendsLanguage: true,
+  }),
+  qwen: Object.freeze({
+    label: 'Qwen3-ASR',
+    provider: 'qwen-asr',
+    defaultModel: 'qwen3-asr-1.7b-q8',
+    init: null,
+    list: 'qwen_asr_get_available_models',
+    download: 'qwen_asr_download_model',
+    sendsLanguage: true,
+    takesGlossary: true,
   }),
 });
 
@@ -87,6 +99,19 @@ export async function ensureModel(app, report, options, now = Date.now) {
     statusOf(after) === 'Available',
     `${engine.label} ${model} (${listed.size_mb} MB) downloaded by the app in ${seconds} s, status ${statusOf(after)}`,
   );
+}
+
+/** The arguments of the app's import command for one recording. */
+export function importArguments({ engine, model }, { samplePath, title, language, splitter, glossary }) {
+  return {
+    sourcePath: samplePath,
+    title,
+    language: engine.sendsLanguage ? (language ?? null) : null,
+    model,
+    provider: engine.provider,
+    splitter: splitter ?? null,
+    glossary: engine.takesGlossary ? (glossary ?? null) : null,
+  };
 }
 
 /**
@@ -145,15 +170,15 @@ export async function importAndCheck(app, report, script, options, timing = {}) 
 
   const now = timing.now ?? Date.now;
   const started = now();
-  const { engine, model } = engineChoice(options);
-  await app.invoke('start_import_audio_command', {
-    sourcePath: options.samplePath,
-    title: options.title,
-    language: engine.sendsLanguage ? (script.language ?? null) : null,
-    model,
-    provider: engine.provider,
-    splitter: splitterSetting(options.spanSecs),
-  });
+  await app.invoke(
+    'start_import_audio_command',
+    importArguments(engineChoice(options), {
+      samplePath: options.samplePath,
+      title: options.title,
+      language: script.language,
+      splitter: splitterSetting(options.spanSecs),
+    }),
+  );
 
   let outcome;
   try {
@@ -194,6 +219,61 @@ export async function importAndCheck(app, report, script, options, timing = {}) 
     rows.map((row) => [`${row.start.toFixed(1)} s`, `${row.end.toFixed(1)} s`, row.text]),
   );
   return { meeting: outcome.meeting, rows };
+}
+
+/**
+ * Imports a short recording full of unusual names twice, without and with a
+ * glossary of those names, and reports how the names were written. These are
+ * extras: they show what the glossary does on this machine, they do not fail
+ * the test.
+ */
+export async function compareGlossary(app, report, options, timing = {}) {
+  const extra = { required: false };
+  const name = 'A glossary helps with the spelling of names';
+  const { samplePath, script } = options.glossaryTrial;
+  const terms = script.glossary;
+  const choice = engineChoice(options);
+  if (!choice.engine.takesGlossary) {
+    report.add(name, 'skip', `${choice.engine.label} takes no glossary`, extra);
+    return;
+  }
+  try {
+    const runs = [];
+    for (const [label, glossary] of [
+      ['without a glossary', null],
+      ['with the glossary', terms.join('\n')],
+    ]) {
+      const title = `${options.title}, names ${label}`;
+      await app.invoke(
+        'start_import_audio_command',
+        importArguments(choice, { samplePath, title, language: script.language, glossary }),
+      );
+      const { meeting } = await waitForImport(app, { ...options, title }, timing);
+      const page = await app.invoke('api_get_meeting_transcripts', { meetingId: meeting.id, limit: 500, offset: 0 });
+      const rows = toRows(page.transcripts ?? []);
+      runs.push({ label, rows, hits: glossaryHits(terms, rows) });
+    }
+    const [without, withGlossary] = runs;
+    report.check(
+      name,
+      withGlossary.hits.found.length > 0 && withGlossary.hits.found.length >= without.hits.found.length,
+      `names written as in the glossary: ${without.hits.found.length} of ${terms.length} without it, ` +
+        `${withGlossary.hits.found.length} of ${terms.length} with it`,
+      extra,
+    );
+    report.table(
+      `Unusual names, heard by ${choice.engine.label} (glossary: ${terms.join(', ')})`,
+      ['Run', 'Written as in the glossary', 'Not written that way', 'Transcript'],
+      runs.map((run) => [
+        run.label,
+        run.hits.found.join(', ') || 'none',
+        run.hits.missing.join(', ') || 'none',
+        run.rows.map((row) => row.text).join(' '),
+      ]),
+    );
+  } catch (error) {
+    report.fail(name, error.message, extra);
+  }
 }
 
 /**
@@ -275,6 +355,8 @@ export async function runImportScenario({ app, report, script, options, artifact
   if (!imported) return;
 
   await lookAtMeetingPage(app, report, artifacts, imported.meeting, imported.rows, options, timing);
+
+  if (options.glossaryTrial) await compareGlossary(app, report, options, timing);
 }
 
 export const DEFAULT_OPTIONS = Object.freeze({
@@ -282,6 +364,7 @@ export const DEFAULT_OPTIONS = Object.freeze({
   model: null, // the engine's default model
   spanSecs: 20,
   title: 'Smoke test meeting',
+  glossaryTrial: null, // { samplePath, script } to compare a glossary's effect
   minRows: 2,
   minCoverage: 0.7,
   pollMs: 2000,

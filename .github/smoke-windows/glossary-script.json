@@ -1,0 +1,23 @@
+{
+  "description": "A short synthetic recording full of unusual names, spoken by the Windows text-to-speech voice. The smoke test imports it without and with the glossary below to show what a glossary does to the spelling of the names.",
+  "language": "en",
+  "glossary": ["Zyntrix", "Kowalczyk", "Okonkwo", "Lumetra", "Brightwater Quay"],
+  "sentences": [
+    {
+      "text": "This is a short update about the Zyntrix project.",
+      "pause_ms": 600
+    },
+    {
+      "text": "Anna Kowalczyk finished the Zyntrix dashboard, and David Okonkwo tested it on Tuesday.",
+      "pause_ms": 700
+    },
+    {
+      "text": "The Lumetra team will move to the new office at Brightwater Quay next month.",
+      "pause_ms": 600
+    },
+    {
+      "text": "Please send your questions to Anna Kowalczyk or David Okonkwo before Friday.",
+      "pause_ms": 0
+    }
+  ]
+}

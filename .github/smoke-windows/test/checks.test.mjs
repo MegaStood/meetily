@@ -4,16 +4,17 @@ import { test } from 'node:test';
 
 import {
   evaluateTranscript,
+  glossaryHits,
   hasKeyword,
   inSpokenOrder,
   keywordCoverage,
   longestRowSeconds,
   normalizeWords,
-  wordAccuracy,
-  wordChanges,
   sentenceRows,
   timestampProblems,
   validateScript,
+  wordAccuracy,
+  wordChanges,
 } from '../lib/checks.mjs';
 
 const sampleScript = JSON.parse(readFileSync(new URL('../sample-script.json', import.meta.url), 'utf8'));
@@ -148,4 +149,22 @@ test('wordAccuracy compares the whole script with all rows, ignoring case and pu
 
   assert.deepEqual(wordAccuracy(spoken, []), { words: 11, changes: 11, errorRate: 1 });
   assert.ok(Number.isNaN(wordAccuracy({ sentences: [] }, []).errorRate));
+});
+
+test('glossaryHits finds terms spelled as in the glossary, whole words only', () => {
+  const rows = [
+    { text: 'Anna Kowalczyk finished the zyntrix dashboard.' },
+    { text: 'The team moves to Brightwater, Quay next month. Lumetras are late.' },
+  ];
+  assert.deepEqual(glossaryHits(['Zyntrix', 'Kowalczyk', 'Okonkwo', 'Brightwater Quay', 'Lumetra'], rows), {
+    found: ['Zyntrix', 'Kowalczyk', 'Brightwater Quay'],
+    missing: ['Okonkwo', 'Lumetra'],
+  });
+});
+
+test('glossaryHits handles a term that spans two rows, an empty term and no rows', () => {
+  assert.deepEqual(glossaryHits(['Brightwater Quay'], [{ text: 'at Brightwater' }, { text: 'Quay.' }]).found, ['Brightwater Quay']);
+  assert.deepEqual(glossaryHits(['', 'Acme'], []), { found: [], missing: ['', 'Acme'] });
+  assert.deepEqual(glossaryHits(['陳大文'], [{ text: '由陳大文主持' }]).found, []);
+  assert.deepEqual(glossaryHits(['陳大文'], [{ text: '由 陳大文 主持' }]).found, ['陳大文']);
 });

@@ -9,6 +9,7 @@ import {
   ENGINES,
   EXPORT_BUTTON,
   engineChoice,
+  importArguments,
   runImportScenario,
   splitterSetting,
   toRows,
@@ -17,6 +18,7 @@ import {
 import { CommandFailed } from '../lib/tauri-app.mjs';
 
 const script = JSON.parse(readFileSync(new URL('../sample-script.json', import.meta.url), 'utf8'));
+const glossaryScript = JSON.parse(readFileSync(new URL('../glossary-script.json', import.meta.url), 'utf8'));
 
 function fakeClock() {
   let time = 0;
@@ -52,7 +54,7 @@ function fakeApp(overrides = {}) {
   };
   const calls = [];
   const navigated = [];
-  let importStarted = false;
+  const startedTitles = [];
   const app = {
     calls,
     navigated,
@@ -85,24 +87,32 @@ function fakeApp(overrides = {}) {
             { name: 'tiny', status: 'Missing', size_mb: 74 },
             { name: 'base', status: state.modelStatus, size_mb: 142 },
           ];
+        case 'qwen_asr_get_available_models':
+          return [{ name: 'qwen3-asr-1.7b-q8', status: state.modelStatus, size_mb: 2403 }];
         case 'parakeet_download_model':
         case 'whisper_download_model':
+        case 'qwen_asr_download_model':
           if (state.downloadError) throw new CommandFailed(command, state.downloadError);
           state.modelStatus = 'Available';
           return null;
         case 'validate_audio_file_command':
           return { path: payload.path, filename: 'sample.wav', duration_seconds: 80, size_bytes: 1, format: 'WAV' };
         case 'start_import_audio_command':
-          importStarted = true;
+          if (state.failImportOf?.(payload)) throw new CommandFailed(command, 'Import already in progress');
+          startedTitles.push(payload.title);
           return { message: 'Import started' };
         case 'is_import_in_progress_command':
           return state.busyAnswers.length > 1 ? state.busyAnswers.shift() : state.busyAnswers[0];
         case 'api_get_meetings':
-          return importStarted && state.meetingCreated && state.busyAnswers.length <= 1
-            ? [{ id: 'old', title: 'Other' }, { id: 'm-1', title: DEFAULT_OPTIONS.title }]
+          return startedTitles.length && state.meetingCreated && state.busyAnswers.length <= 1
+            ? [{ id: 'old', title: 'Other' }, ...startedTitles.map((title, index) => ({ id: `m-${index + 1}`, title }))]
             : [{ id: 'old', title: 'Other' }];
-        case 'api_get_meeting_transcripts':
-          return { transcripts: state.transcripts, total_count: state.transcripts.length, has_more: false };
+        case 'api_get_meeting_transcripts': {
+          // Later imports (the glossary trial) can have their own transcript.
+          const title = startedTitles[Number(payload.meetingId.slice(2)) - 1];
+          const transcripts = state.transcriptsOf?.(title) ?? state.transcripts;
+          return { transcripts, total_count: transcripts.length, has_more: false };
+        }
         case 'builtin_ai_get_recommended_model':
           return 'gemma3:1b';
         case 'complete_onboarding':
@@ -163,6 +173,7 @@ test('a healthy app passes every check', async () => {
     model: 'parakeet-tdt-0.6b-v3-int8',
     provider: 'parakeet',
     splitter: { mode: 'hybrid', hybrid: { target_span_ms: 20000 } },
+    glossary: null,
   });
   assert.deepEqual(app.calls.find((call) => call.command === 'parakeet_download_model').payload, {
     modelName: 'parakeet-tdt-0.6b-v3-int8',
@@ -195,7 +206,104 @@ test('engineChoice names the engine and model, and refuses an unknown engine', (
   assert.deepEqual(engineChoice({ engine: 'parakeet', model: null }), { engine: ENGINES.parakeet, model: 'parakeet-tdt-0.6b-v3-int8' });
   assert.deepEqual(engineChoice({ engine: 'whisper', model: 'small' }), { engine: ENGINES.whisper, model: 'small' });
   assert.equal(engineChoice(DEFAULT_OPTIONS).engine, ENGINES.parakeet);
-  assert.throws(() => engineChoice({ engine: 'qwen' }), /unknown speech engine "qwen" \(known: parakeet, whisper\)/);
+  assert.deepEqual(engineChoice({ engine: 'qwen', model: null }), { engine: ENGINES.qwen, model: 'qwen3-asr-1.7b-q8' });
+  assert.throws(() => engineChoice({ engine: 'vosk' }), /unknown speech engine "vosk" \(known: parakeet, whisper, qwen\)/);
+});
+
+test('Qwen3-ASR is downloaded through its own commands and imports with language and provider', async () => {
+  const { app, report } = await runWith({}, { engine: 'qwen', title: 'Qwen meeting' });
+  assert.deepEqual(failedNames(report), []);
+  assert.ok(report.ok);
+  assert.deepEqual(app.calls.find((call) => call.command === 'qwen_asr_download_model').payload, {
+    modelName: 'qwen3-asr-1.7b-q8',
+  });
+  const started = app.calls.find((call) => call.command === 'start_import_audio_command');
+  assert.deepEqual(started.payload, {
+    sourcePath: 'C:\\smoke\\sample.wav',
+    title: 'Qwen meeting',
+    language: 'en',
+    model: 'qwen3-asr-1.7b-q8',
+    provider: 'qwen-asr',
+    splitter: { mode: 'hybrid', hybrid: { target_span_ms: 20000 } },
+    glossary: null,
+  });
+  assert.equal(app.calls.some((call) => /^(parakeet|whisper)_/.test(call.command)), false);
+  assert.match(report.toMarkdown(), /Qwen3-ASR qwen3-asr-1\.7b-q8 \(2403 MB\) downloaded by the app/);
+  assert.equal(app.calls.filter((call) => call.command === 'start_import_audio_command').length, 1, 'no glossary trial unless asked');
+});
+
+test('importArguments sends language and glossary only to engines that take them', () => {
+  const recording = { samplePath: 'a.wav', title: 'T', language: 'en', glossary: 'Acme' };
+  assert.deepEqual(importArguments(engineChoice({ engine: 'qwen' }), recording), {
+    sourcePath: 'a.wav', title: 'T', language: 'en', model: 'qwen3-asr-1.7b-q8', provider: 'qwen-asr', splitter: null, glossary: 'Acme',
+  });
+  const whisper = importArguments(engineChoice({ engine: 'whisper' }), recording);
+  assert.equal(whisper.language, 'en');
+  assert.equal(whisper.glossary, null);
+  const parakeet = importArguments(engineChoice({ engine: 'parakeet' }), recording);
+  assert.equal(parakeet.language, null);
+  assert.equal(parakeet.glossary, null);
+});
+
+const glossaryTrial = { samplePath: 'C:\\smoke\\names.wav', script: glossaryScript };
+const heardWithout = [{ id: 'g', text: 'Anna Kovalchik finished the Zintrix dashboard at Brightwater Quay.', audio_start_time: 0, audio_end_time: 9 }];
+const heardWith = [{ id: 'g', text: 'Anna Kowalczyk finished the Zyntrix dashboard at Brightwater Quay.', audio_start_time: 0, audio_end_time: 9 }];
+
+test('the glossary trial imports the names twice and reports how they were written', async () => {
+  const { app, report } = await runWith(
+    { transcriptsOf: (title) => (title.endsWith('without a glossary') ? heardWithout : title.endsWith('with the glossary') ? heardWith : null) },
+    { engine: 'qwen', glossaryTrial },
+  );
+  assert.ok(report.ok);
+  const imports = app.calls.filter((call) => call.command === 'start_import_audio_command').map((call) => call.payload);
+  assert.equal(imports.length, 3);
+  assert.deepEqual(imports[1], {
+    sourcePath: 'C:\\smoke\\names.wav',
+    title: `${DEFAULT_OPTIONS.title}, names without a glossary`,
+    language: 'en',
+    model: 'qwen3-asr-1.7b-q8',
+    provider: 'qwen-asr',
+    splitter: null,
+    glossary: null,
+  });
+  assert.equal(imports[2].title, `${DEFAULT_OPTIONS.title}, names with the glossary`);
+  assert.equal(imports[2].glossary, 'Zyntrix\nKowalczyk\nOkonkwo\nLumetra\nBrightwater Quay');
+
+  const check = report.checks.find((entry) => entry.name === 'A glossary helps with the spelling of names');
+  assert.equal(check.status, 'pass');
+  assert.equal(check.required, false);
+  assert.match(check.detail, /1 of 5 without it, 3 of 5 with it/);
+  const table = report.tables.find((entry) => entry.title.startsWith('Unusual names'));
+  assert.deepEqual(table.rows[0].slice(0, 3), ['without a glossary', 'Brightwater Quay', 'Zyntrix, Kowalczyk, Okonkwo, Lumetra']);
+  assert.deepEqual(table.rows[1].slice(0, 2), ['with the glossary', 'Zyntrix, Kowalczyk, Brightwater Quay']);
+});
+
+test('a glossary that changes nothing, or a trial that breaks, is reported without failing the run', async () => {
+  const same = await runWith({ transcriptsOf: (title) => (title.includes(', names ') ? [{ id: 'g', text: 'nothing like it', audio_start_time: 0, audio_end_time: 5 }] : null) }, { engine: 'qwen', glossaryTrial });
+  const unchanged = same.report.checks.find((entry) => entry.name === 'A glossary helps with the spelling of names');
+  assert.equal(unchanged.status, 'fail');
+  assert.match(unchanged.detail, /0 of 5 without it, 0 of 5 with it/);
+  assert.ok(same.report.ok, 'an extra does not fail the run');
+
+  const broken = await runWith({ failImportOf: (payload) => payload.title.includes(', names ') }, { engine: 'qwen', glossaryTrial });
+  const failed = broken.report.checks.find((entry) => entry.name === 'A glossary helps with the spelling of names');
+  assert.equal(failed.status, 'fail');
+  assert.match(failed.detail, /Import already in progress/);
+  assert.ok(broken.report.ok);
+});
+
+test('the glossary trial is skipped for an engine that takes no glossary', async () => {
+  const { app, report } = await runWith({}, { engine: 'parakeet', glossaryTrial });
+  const check = report.checks.find((entry) => entry.name === 'A glossary helps with the spelling of names');
+  assert.equal(check.status, 'skip');
+  assert.equal(app.calls.filter((call) => call.command === 'start_import_audio_command').length, 1);
+});
+
+test('the glossary script is usable: every name is spoken and the list is short', () => {
+  const spoken = glossaryScript.sentences.map((sentence) => sentence.text).join(' ');
+  for (const term of glossaryScript.glossary) assert.ok(spoken.includes(term), term);
+  assert.ok(glossaryScript.glossary.join('').length < 500);
+  assert.equal(glossaryScript.language, 'en');
 });
 
 test('a model that is already there is not downloaded again', async () => {
@@ -255,7 +363,7 @@ test('a page that stops answering ends the wait with the moment and the last sta
 test('events that cannot be read do not stop the wait, other problems do', async () => {
   const unrecorded = fakeApp();
   unrecorded.takeEvents = async () => { throw new CdpError('script failed: no recorder'); };
-  await unrecorded.invoke('start_import_audio_command', {});
+  await unrecorded.invoke('start_import_audio_command', { title: DEFAULT_OPTIONS.title });
   assert.equal((await waitForImport(unrecorded, DEFAULT_OPTIONS, fakeClock())).meeting.id, 'm-1');
 
   const broken = fakeApp();

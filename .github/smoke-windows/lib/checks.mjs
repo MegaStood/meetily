@@ -178,3 +178,22 @@ export function evaluateTranscript(script, rows, options = {}) {
     },
   ];
 }
+
+/**
+ * Which glossary terms are written in the transcript exactly as the glossary
+ * spells them (case and punctuation aside). A term of several words has to
+ * appear as those words in a row.
+ */
+export function glossaryHits(terms, rows) {
+  const heard = normalizeWords(rows.map((row) => row.text).join(' '));
+  const found = [];
+  const missing = [];
+  for (const term of terms) {
+    const wanted = normalizeWords(term);
+    const present =
+      wanted.length > 0 &&
+      heard.some((_, start) => wanted.every((word, offset) => heard[start + offset] === word));
+    (present ? found : missing).push(term);
+  }
+  return { found, missing };
+}

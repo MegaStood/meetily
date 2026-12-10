@@ -5,8 +5,9 @@
 // and screenshots.
 //
 // Usage: node import-smoke.mjs --app-exe <meetily.exe> --sample <wav>
-//          --out <folder> [--script <json>] [--engine parakeet|whisper]
-//          [--model <name>] [--span-secs 20]
+//          --out <folder> [--script <json>] [--engine parakeet|whisper|qwen]
+//          [--model <name>] [--span-secs 20] [--title <meeting title>]
+//          [--glossary-sample <wav> --glossary-script <json>]
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, win32 as winPath } from 'node:path';
@@ -34,6 +35,9 @@ function readOptions() {
       engine: { type: 'string', default: DEFAULT_OPTIONS.engine },
       model: { type: 'string' },
       'span-secs': { type: 'string', default: String(DEFAULT_OPTIONS.spanSecs) },
+      title: { type: 'string', default: DEFAULT_OPTIONS.title },
+      'glossary-sample': { type: 'string' },
+      'glossary-script': { type: 'string', default: join(here, 'glossary-script.json') },
       'debug-port': { type: 'string', default: '9333' },
     },
   });
@@ -51,6 +55,15 @@ function readOptions() {
       engine: values.engine,
       model: values.model ?? null,
       spanSecs: Number(values['span-secs']),
+      title: values.title,
+      // A second, short recording of unusual names: imported without and
+      // with a glossary to show what the glossary does.
+      glossaryTrial: values['glossary-sample']
+        ? {
+            samplePath: resolve(values['glossary-sample']),
+            script: JSON.parse(readFileSync(resolve(values['glossary-script']), 'utf8')),
+          }
+        : null,
     },
   };
 }
