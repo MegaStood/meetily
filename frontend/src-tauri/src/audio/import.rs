@@ -21,9 +21,12 @@ use super::audio_processing::create_meeting_folder;
 use super::batch_engine::BatchEngine;
 use super::glossary::Glossary;
 use crate::qwen_asr_engine::batch::QwenBatch;
-use super::common::{create_transcript_segments, write_transcripts_json};
+use super::common::{segments_from_rows, write_transcripts_json};
+#[cfg(test)]
+use super::common::create_transcript_segments;
 use super::splitter::{
-    plan_pieces, resolve_for_engine, vad_tuning, SplitterConfig, TranscriptCollector,
+    plan_pieces, resolve_for_engine, splitter_for_speakers, vad_tuning, SplitterConfig,
+    TranscriptCollector,
 };
 use super::constants::AUDIO_EXTENSIONS;
 use super::recording_preferences::get_default_recordings_folder;
@@ -267,6 +270,7 @@ pub async fn start_import<R: Runtime>(
     provider: Option<String>,
     splitter: Option<SplitterConfig>,
     glossary: Option<String>,
+    speaker_labels: Option<bool>,
 ) -> Result<ImportResult> {
     // Acquire guard - ensures flag is cleared even on panic/early return
     let _guard = ImportGuard::acquire().map_err(|e| anyhow!(e))?;
@@ -284,6 +288,7 @@ pub async fn start_import<R: Runtime>(
         provider,
         splitter,
         glossary,
+        speaker_labels,
     )
     .await;
 
@@ -328,6 +333,7 @@ async fn run_import<R: Runtime>(
     provider: Option<String>,
     splitter: Option<SplitterConfig>,
     glossary: Option<String>,
+    speaker_labels: Option<bool>,
 ) -> Result<ImportResult> {
     let source = PathBuf::from(&source_path);
 
@@ -347,7 +353,10 @@ async fn run_import<R: Runtime>(
 
     // How the audio is cut into pieces for the engine. `None` keeps the
     // original behaviour. Unusable settings are refused before any work starts.
-    let splitter = resolve_for_engine(splitter, engine_kind)?;
+    // Speaker labels need the pieces cut at changes of speaker, which only a
+    // planner does, so asking for labels brings in the default planner.
+    let speaker_labels = speaker_labels.unwrap_or(false);
+    let splitter = resolve_for_engine(splitter_for_speakers(splitter, speaker_labels), engine_kind)?;
 
     // The glossary is a hint for the engine: names and terms to expect.
     let glossary = Glossary::from_argument(glossary.as_deref());
@@ -543,7 +552,38 @@ async fn run_import<R: Runtime>(
     // Cut the audio into the pieces the engine transcribes. Without a splitter
     // setting these are the VAD segments, with anything over 25 s split at its
     // quietest point (hard cuts at arbitrary positions lose words).
-    let pieces = plan_pieces(splitter.as_ref(), speech_segments, &audio_samples)?;
+    let (turns, audio_samples) = if speaker_labels && !speech_segments.is_empty() {
+        emit_progress(&app, "speakers", 29, "Finding who spoke when...");
+        match crate::diarization::find_speakers(&app, audio_samples).await {
+            (Ok(turns), audio) => (Some(turns), audio),
+            (Err(e), audio) => {
+                warn!("Speaker labels skipped: {}", e);
+                let _ = app.emit(
+                    "import-warning",
+                    ImportWarning {
+                        warning: "Speakers could not be labelled".to_string(),
+                        details: Some(format!(
+                            "The transcript is made without speaker labels. {}",
+                            e
+                        )),
+                    },
+                );
+                (None, audio)
+            }
+        }
+    } else {
+        (None, audio_samples)
+    };
+    if IMPORT_CANCELLED.load(Ordering::SeqCst) {
+        let _ = std::fs::remove_dir_all(&meeting_folder);
+        return Err(anyhow!("Import cancelled"));
+    }
+    let pieces = plan_pieces(
+        splitter.as_ref(),
+        speech_segments,
+        &audio_samples,
+        turns.as_deref(),
+    )?;
     drop(audio_samples);
 
     let processable_count = pieces.len();
@@ -666,7 +706,7 @@ async fn run_import<R: Runtime>(
     emit_progress(&app, "saving", 85, "Creating meeting...");
 
     // Create transcript segments
-    let segments = create_transcript_segments(&all_transcripts);
+    let segments = segments_from_rows(&all_transcripts);
 
     // Save to database
     let app_state = app
@@ -755,8 +795,8 @@ async fn create_meeting_with_transcripts(
     // Insert transcripts
     for segment in segments {
         sqlx::query(
-            "INSERT INTO transcripts (id, meeting_id, transcript, timestamp, audio_start_time, audio_end_time, duration)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO transcripts (id, meeting_id, transcript, timestamp, audio_start_time, audio_end_time, duration, speaker)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&segment.id)
         .bind(&meeting_id)
@@ -765,6 +805,7 @@ async fn create_meeting_with_transcripts(
         .bind(segment.audio_start_time)
         .bind(segment.audio_end_time)
         .bind(segment.duration)
+        .bind(&segment.speaker)
         .execute(&mut *tx)
         .await
         .map_err(|e| anyhow!("Failed to insert transcript: {}", e))?;
@@ -1006,6 +1047,7 @@ pub async fn start_import_audio_command<R: Runtime>(
     provider: Option<String>,
     splitter: Option<SplitterConfig>,
     glossary: Option<String>,
+    speaker_labels: Option<bool>,
 ) -> Result<ImportStarted, String> {
     // Check if import is already in progress (guard will be acquired in start_import)
     if IMPORT_IN_PROGRESS.load(Ordering::SeqCst) {
@@ -1023,6 +1065,7 @@ pub async fn start_import_audio_command<R: Runtime>(
             provider,
             splitter,
             glossary,
+            speaker_labels,
         )
         .await;
 
@@ -1230,6 +1273,7 @@ mod tests {
                 audio_start_time: Some(0.0),
                 audio_end_time: Some(1.5),
                 duration: Some(1.5),
+                speaker: None,
             },
             TranscriptSegment {
                 id: "t-2".to_string(),
@@ -1238,6 +1282,7 @@ mod tests {
                 audio_start_time: Some(2.0),
                 audio_end_time: Some(3.5),
                 duration: Some(1.5),
+                speaker: None,
             },
         ];
 

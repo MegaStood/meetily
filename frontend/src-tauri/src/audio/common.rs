@@ -1,3 +1,4 @@
+use super::splitter::TranscriptRow;
 use crate::api::TranscriptSegment;
 use anyhow::Result;
 use log::{debug, info};
@@ -59,20 +60,34 @@ pub(crate) async fn unload_engine_after_batch(engine: super::batch_engine::Batch
 /// Create transcript segments from transcription results.
 /// Each tuple is (text, start_ms, end_ms) from VAD timestamps.
 pub(crate) fn create_transcript_segments(transcripts: &[(String, f64, f64)]) -> Vec<TranscriptSegment> {
-    transcripts
+    let rows: Vec<TranscriptRow> = transcripts
         .iter()
-        .map(|(text, start_ms, end_ms)| {
-            let start_seconds = start_ms / 1000.0;
-            let end_seconds = end_ms / 1000.0;
+        .map(|(text, start_ms, end_ms)| TranscriptRow {
+            text: text.clone(),
+            start_ms: *start_ms,
+            end_ms: *end_ms,
+            speaker: None,
+        })
+        .collect();
+    segments_from_rows(&rows)
+}
+
+/// Create transcript segments from finished rows, keeping their speakers.
+pub(crate) fn segments_from_rows(rows: &[TranscriptRow]) -> Vec<TranscriptSegment> {
+    rows.iter()
+        .map(|row| {
+            let start_seconds = row.start_ms / 1000.0;
+            let end_seconds = row.end_ms / 1000.0;
             let duration = end_seconds - start_seconds;
 
             TranscriptSegment {
                 id: format!("transcript-{}", Uuid::new_v4()),
-                text: text.trim().to_string(),
+                text: row.text.trim().to_string(),
                 timestamp: chrono::Utc::now().to_rfc3339(),
                 audio_start_time: Some(start_seconds),
                 audio_end_time: Some(end_seconds),
                 duration: Some(duration),
+                speaker: row.speaker.clone(),
             }
         })
         .collect()
@@ -95,6 +110,7 @@ pub(crate) fn write_transcripts_json(folder: &Path, segments: &[TranscriptSegmen
                 "audio_start_time": s.audio_start_time,
                 "audio_end_time": s.audio_end_time,
                 "duration": s.duration,
+                "speaker": s.speaker,
                 "sequence_id": i
             })
         }).collect::<Vec<_>>()

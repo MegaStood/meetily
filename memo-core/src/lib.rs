@@ -14,9 +14,12 @@
 //! - [`memo`] writes the finished transcript as a word-for-word memo:
 //!   Markdown, plain text, SRT subtitles or a Word document.
 //! - [`memory`] estimates how much memory a given piece length needs.
+//! - [`speakers`] cuts the recording at changes of speaker, so every piece
+//!   (and so every transcript row) belongs to one person.
 
 pub mod assemble;
 pub mod chunking;
 pub mod memo;
 pub mod memory;
+pub mod speakers;
 pub mod stitch;

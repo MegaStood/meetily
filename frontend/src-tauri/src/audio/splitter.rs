@@ -17,6 +17,7 @@ use anyhow::{anyhow, Result};
 use log::info;
 use memo_core::assemble::TranscriptAssembler;
 use memo_core::chunking::{plan_chunks, Chunk, Ms, Seam, SpeechSpan};
+use memo_core::speakers::{plan_chunks_by_speaker, SpeakerTurn, TurnConfig};
 
 pub use memo_core::chunking::SplitterConfig;
 
@@ -44,6 +45,36 @@ const PLANNED_PIECE_CONFIDENCE: f32 = 0.9;
 pub(crate) struct Piece {
     pub audio: SpeechSegment,
     pub seam: Seam,
+    /// Speaker number (1, 2, ...) when speaker labels are being made.
+    pub speaker: Option<u32>,
+}
+
+/// One finished transcript row.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TranscriptRow {
+    pub text: String,
+    pub start_ms: f64,
+    pub end_ms: f64,
+    /// "Speaker 1", "Speaker 2", ... when speaker labels were made.
+    pub speaker: Option<String>,
+}
+
+/// The name a speaker gets until the user renames them.
+pub(crate) fn speaker_label(number: u32) -> String {
+    format!("Speaker {number}")
+}
+
+/// Speaker labels need the pieces cut at changes of speaker, which only a
+/// planner does. When labels are wanted and no splitting setting was given,
+/// the default planner is used.
+pub(crate) fn splitter_for_speakers(
+    requested: Option<SplitterConfig>,
+    speaker_labels: bool,
+) -> Option<SplitterConfig> {
+    match requested {
+        None if speaker_labels => Some(SplitterConfig::default()),
+        other => other,
+    }
 }
 
 /// Checks a requested splitter setting and fits it to the engine.
@@ -94,15 +125,18 @@ pub(crate) fn vad_tuning(
 
 /// Turns the VAD result into the pieces to transcribe, in order.
 ///
-/// `audio` is the full recording the VAD ran on (16 kHz mono).
+/// `audio` is the full recording the VAD ran on (16 kHz mono). `turns` are
+/// the speaker turns, numbered from 1, when speaker labels are being made;
+/// they need a splitter setting (see [`splitter_for_speakers`]).
 pub(crate) fn plan_pieces(
     splitter: Option<&SplitterConfig>,
     vad_segments: Vec<SpeechSegment>,
     audio: &[f32],
+    turns: Option<&[SpeakerTurn]>,
 ) -> Result<Vec<Piece>> {
     let pieces = match splitter {
         None => legacy_pieces(vad_segments),
-        Some(config) => planned_pieces(config, &vad_segments, audio)?,
+        Some(config) => planned_pieces(config, &vad_segments, audio, turns)?,
     };
     log_plan(splitter, &pieces);
     Ok(pieces)
@@ -136,7 +170,11 @@ fn legacy_pieces(vad_segments: Vec<SpeechSegment>) -> Vec<Piece> {
                 },
             };
             previous_end_ms = Some(audio.end_timestamp_ms);
-            Piece { audio, seam }
+            Piece {
+                audio,
+                seam,
+                speaker: None,
+            }
         })
         .collect()
 }
@@ -147,6 +185,7 @@ fn planned_pieces(
     config: &SplitterConfig,
     vad_segments: &[SpeechSegment],
     audio: &[f32],
+    turns: Option<&[SpeakerTurn]>,
 ) -> Result<Vec<Piece>> {
     // Not every planner looks at the speech, but without any there is
     // nothing to transcribe.
@@ -165,14 +204,28 @@ fn planned_pieces(
         .collect();
     let total_ms = audio.len() as Ms * 1000 / Ms::from(SAMPLE_RATE);
 
-    let chunks = plan_chunks(config, &speech, total_ms)
-        .map_err(|e| anyhow!("Audio splitting settings cannot be used: {}", e))?;
+    let unusable = |e| anyhow!("Audio splitting settings cannot be used: {}", e);
+    let chunks = match turns {
+        Some(turns) => {
+            plan_chunks_by_speaker(config, &speech, turns, total_ms, &TurnConfig::default())
+                .map_err(unusable)?
+        }
+        None => plan_chunks(config, &speech, total_ms)
+            .map_err(unusable)?
+            .into_iter()
+            .map(|chunk| memo_core::speakers::LabelledChunk {
+                chunk,
+                speaker: None,
+            })
+            .collect(),
+    };
 
     Ok(chunks
         .iter()
-        .map(|chunk| Piece {
-            audio: slice_chunk(chunk, audio),
-            seam: chunk.seam,
+        .map(|labelled| Piece {
+            audio: slice_chunk(&labelled.chunk, audio),
+            seam: labelled.chunk.seam,
+            speaker: labelled.speaker,
         })
         .collect())
 }
@@ -218,7 +271,7 @@ fn log_plan(splitter: Option<&SplitterConfig>, pieces: &[Piece]) {
 /// `(text, start_ms, end_ms)`, with words that two overlapped pieces both
 /// contain kept once.
 pub(crate) struct TranscriptCollector {
-    assembler: TranscriptAssembler<(f64, f64)>,
+    assembler: TranscriptAssembler<(f64, f64, Option<u32>)>,
 }
 
 impl TranscriptCollector {
@@ -234,11 +287,15 @@ impl TranscriptCollector {
         self.assembler.push(
             piece.seam,
             text,
-            (piece.audio.start_timestamp_ms, piece.audio.end_timestamp_ms),
+            (
+                piece.audio.start_timestamp_ms,
+                piece.audio.end_timestamp_ms,
+                piece.speaker,
+            ),
         );
     }
 
-    pub(crate) fn finish(self) -> Vec<(String, f64, f64)> {
+    pub(crate) fn finish(self) -> Vec<TranscriptRow> {
         let stats = self.assembler.stats();
         if stats.overlaps_matched + stats.overlaps_unmatched > 0 {
             info!(
@@ -249,7 +306,12 @@ impl TranscriptCollector {
         self.assembler
             .into_rows()
             .into_iter()
-            .map(|row| (row.text, row.tag.0, row.tag.1))
+            .map(|row| TranscriptRow {
+                text: row.text,
+                start_ms: row.tag.0,
+                end_ms: row.tag.1,
+                speaker: row.tag.2.map(speaker_label),
+            })
             .collect()
     }
 }
@@ -390,7 +452,7 @@ mod tests {
             padded_segment(1_000, 4_000, 0.1),
             padded_segment(7_500, 9_000, 0.2),
         ];
-        let pieces = plan_pieces(None, segments.clone(), &[]).unwrap();
+        let pieces = plan_pieces(None, segments.clone(), &[], None).unwrap();
 
         assert_eq!(pieces.len(), 2);
         for (piece, segment) in pieces.iter().zip(&segments) {
@@ -409,7 +471,7 @@ mod tests {
         let expected = split_segment_at_silence(&long, 25 * RATE);
         assert!(expected.len() > 1);
 
-        let pieces = plan_pieces(None, vec![long], &[]).unwrap();
+        let pieces = plan_pieces(None, vec![long], &[], None).unwrap();
 
         assert_eq!(pieces.len(), expected.len());
         for (piece, wanted) in pieces.iter().zip(&expected) {
@@ -435,7 +497,7 @@ mod tests {
             span(81_000, 118_000),
         ];
 
-        let pieces = plan_pieces(Some(&hybrid(60)), vad, &audio).unwrap();
+        let pieces = plan_pieces(Some(&hybrid(60)), vad, &audio, None).unwrap();
 
         assert!(pieces.len() >= 2);
         for piece in &pieces {
@@ -461,7 +523,7 @@ mod tests {
             span(100_300, 150_000),
             span(158_000, 197_000),
         ];
-        let pieces = plan_pieces(Some(&hybrid(60)), vad.clone(), &audio).unwrap();
+        let pieces = plan_pieces(Some(&hybrid(60)), vad.clone(), &audio, None).unwrap();
 
         for speech in &vad {
             let mut covered_until = speech.start_timestamp_ms;
@@ -482,7 +544,7 @@ mod tests {
     #[test]
     fn nonstop_speech_is_planned_with_overlapped_seams() {
         let audio = ramp(150);
-        let pieces = plan_pieces(Some(&hybrid(60)), vec![span(0, 150_000)], &audio).unwrap();
+        let pieces = plan_pieces(Some(&hybrid(60)), vec![span(0, 150_000)], &audio, None).unwrap();
 
         assert!(pieces.len() >= 3);
         for pair in pieces.windows(2) {
@@ -496,7 +558,8 @@ mod tests {
     fn a_piece_reaching_past_the_recording_is_clamped_to_it() {
         // The VAD can report an end a frame beyond the last sample.
         let audio = ramp(10);
-        let pieces = plan_pieces(Some(&hybrid(60)), vec![span(1_000, 10_030)], &audio).unwrap();
+        let pieces =
+            plan_pieces(Some(&hybrid(60)), vec![span(1_000, 10_030)], &audio, None).unwrap();
 
         assert_eq!(pieces.len(), 1);
         assert_eq!(
@@ -508,7 +571,9 @@ mod tests {
     #[test]
     fn no_speech_gives_no_pieces_on_any_path() {
         let audio = ramp(130);
-        assert!(plan_pieces(None, Vec::new(), &audio).unwrap().is_empty());
+        assert!(plan_pieces(None, Vec::new(), &audio, None)
+            .unwrap()
+            .is_empty());
         for mode in [
             SplitMode::Hybrid,
             SplitMode::PauseSplit,
@@ -519,7 +584,7 @@ mod tests {
                 ..SplitterConfig::default()
             };
             assert!(
-                plan_pieces(Some(&config), Vec::new(), &audio)
+                plan_pieces(Some(&config), Vec::new(), &audio, None)
                     .unwrap()
                     .is_empty(),
                 "{mode:?}"
@@ -543,7 +608,7 @@ mod tests {
             let config = resolve_for_engine(Some(requested), BatchEngine::Whisper)
                 .unwrap()
                 .unwrap();
-            let pieces = plan_pieces(Some(&config), vad.clone(), &audio).unwrap();
+            let pieces = plan_pieces(Some(&config), vad.clone(), &audio, None).unwrap();
 
             assert!(!pieces.is_empty(), "{mode:?}");
             assert!(
@@ -600,7 +665,7 @@ mod tests {
             let vad_count = vad.len();
             let max_ms = config.as_ref().map(|c| c.max_chunk_ms());
 
-            let pieces = plan_pieces(config.as_ref(), vad, &audio).unwrap();
+            let pieces = plan_pieces(config.as_ref(), vad, &audio, None).unwrap();
             let sent_s: f64 = pieces
                 .iter()
                 .map(|p| p.audio.samples.len() as f64 / RATE as f64)
@@ -643,6 +708,7 @@ mod tests {
         Piece {
             audio: span(start_ms, end_ms),
             seam,
+            speaker: None,
         }
     }
 
@@ -656,6 +722,7 @@ mod tests {
                 padded_segment(12_000, 13_000, 0.3),
             ],
             &[],
+            None,
         )
         .unwrap();
 
@@ -667,8 +734,8 @@ mod tests {
         assert_eq!(
             collector.finish(),
             vec![
-                (" Hello there. ".to_string(), 1_000.0, 4_000.0),
-                ("there. Hello again.".to_string(), 12_000.0, 13_000.0),
+                row(" Hello there. ", 1_000.0, 4_000.0, None),
+                row("there. Hello again.", 12_000.0, 13_000.0, None),
             ]
         );
     }
@@ -691,10 +758,74 @@ mod tests {
 
         assert_eq!(rows.len(), 2);
         assert_eq!(
-            rows[0].0,
+            rows[0].text,
             "so the plan is to ship the release before the end of the "
         );
-        assert_eq!(rows[1].0, "month, and then we plan the next one.");
-        assert_eq!((rows[1].1, rows[1].2), (56_000.0, 116_000.0));
+        assert_eq!(rows[1].text, "month, and then we plan the next one.");
+        assert_eq!((rows[1].start_ms, rows[1].end_ms), (56_000.0, 116_000.0));
+    }
+
+    fn row(text: &str, start_ms: f64, end_ms: f64, speaker: Option<&str>) -> TranscriptRow {
+        TranscriptRow {
+            text: text.to_string(),
+            start_ms,
+            end_ms,
+            speaker: speaker.map(str::to_string),
+        }
+    }
+
+    // ---- speakers -------------------------------------------------------
+
+    #[test]
+    fn labels_need_a_planner_and_get_the_default_one() {
+        assert_eq!(splitter_for_speakers(None, false), None);
+        assert_eq!(
+            splitter_for_speakers(None, true),
+            Some(SplitterConfig::default())
+        );
+        assert_eq!(
+            splitter_for_speakers(Some(hybrid(30)), true),
+            Some(hybrid(30))
+        );
+    }
+
+    #[test]
+    fn pieces_follow_the_speakers_and_rows_carry_their_names() {
+        let audio = ramp(30);
+        // One stretch of speech from 1 s to 29 s, two people taking turns.
+        let vad = vec![span(1_000, 29_000)];
+        let turns = [
+            SpeakerTurn::new(1_000, 12_000, 1),
+            SpeakerTurn::new(12_000, 29_000, 2),
+        ];
+        let pieces = plan_pieces(Some(&hybrid(60)), vad, &audio, Some(&turns)).unwrap();
+
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(pieces[0].speaker, Some(1));
+        assert_eq!(pieces[1].speaker, Some(2));
+        assert!(pieces[0].audio.end_timestamp_ms <= 12_000.0);
+        assert!(pieces[1].audio.start_timestamp_ms >= 12_000.0);
+        // The slices come from the right place in the recording.
+        assert_eq!(
+            pieces[1].audio.samples[0],
+            (pieces[1].audio.start_timestamp_ms as usize * RATE / 1000) as f32
+        );
+
+        let mut collector = TranscriptCollector::new();
+        collector.push(&pieces[0], "Shall we start?");
+        collector.push(&pieces[1], "Yes, let's.");
+        let rows = collector.finish();
+        assert_eq!(rows[0].speaker.as_deref(), Some("Speaker 1"));
+        assert_eq!(rows[1].speaker.as_deref(), Some("Speaker 2"));
+    }
+
+    #[test]
+    fn empty_turns_plan_as_without_speakers() {
+        let audio = ramp(30);
+        let vad = vec![span(1_000, 29_000)];
+        let with = plan_pieces(Some(&hybrid(60)), vad.clone(), &audio, Some(&[])).unwrap();
+        let without = plan_pieces(Some(&hybrid(60)), vad, &audio, None).unwrap();
+        assert_eq!(with.len(), without.len());
+        assert!(with.iter().all(|p| p.speaker.is_none()));
     }
 }

@@ -35,6 +35,11 @@ pub struct Transcript {
     pub audio_start_time: Option<f64>,
     pub audio_end_time: Option<f64>,
     pub duration: Option<f64>,
+    /// Who spoke this row ("Speaker 1", or the name the user gave), when
+    /// speaker labels were made for the meeting.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub speaker: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]

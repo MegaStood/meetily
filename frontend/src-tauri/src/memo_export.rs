@@ -39,7 +39,7 @@ pub(crate) fn build_memo(meeting: &MeetingModel, transcripts: &[Transcript]) -> 
             .map(|row| MemoEntry {
                 start_ms: row.audio_start_time.and_then(seconds_to_ms),
                 end_ms: row.audio_end_time.and_then(seconds_to_ms),
-                speaker: None,
+                speaker: row.speaker.clone(),
                 text: row.transcript.clone(),
             })
             .collect(),
@@ -176,6 +176,7 @@ mod tests {
             audio_start_time: start,
             audio_end_time: end,
             duration: None,
+            speaker: None,
         }
     }
 

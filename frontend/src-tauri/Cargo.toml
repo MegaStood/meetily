@@ -64,6 +64,8 @@ sha2 = "0.10"
 
 [dependencies]
 memo-core = { path = "../../memo-core" }
+# Speaker labels: who spoke when (MIT; own CPU kernels, no ONNX Runtime).
+polyvoice = { version = "=1.0.0", default-features = false, features = ["pipeline-local"] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 anyhow = "1.0"

@@ -12,6 +12,7 @@ on:
   push:
     branches:
       - 'feature/**'
+      - 'claude/**'
   workflow_dispatch:
     inputs:
       build-run-id:

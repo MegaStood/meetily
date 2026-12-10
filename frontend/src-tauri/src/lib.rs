@@ -42,6 +42,7 @@ pub mod audio;
 pub mod config;
 pub mod console_utils;
 pub mod database;
+pub mod diarization;
 pub mod doodle;
 pub mod notifications;
 pub mod ollama;
@@ -959,6 +960,8 @@ pub fn run() {
             audio::import::is_import_in_progress_command,
             // Word-for-word memo export
             memo_export::export_meeting_memo_command,
+            diarization::commands::rename_meeting_speaker_command,
+            diarization::commands::get_meeting_speakers_command,
             // Qwen3-ASR models (engine for file import and re-transcription)
             qwen_asr_engine::commands::qwen_asr_get_available_models,
             qwen_asr_engine::commands::qwen_asr_download_model,
