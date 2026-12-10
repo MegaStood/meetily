@@ -31,7 +31,13 @@ keyboard. It runs in the workflow `.github/workflows/smoke-windows.yml`.
    - extra: the re-transcribe dialog of that meeting is opened with the model
      under test preselected. It must fit in the app window with its start
      button in view, show that model, and have the glossary box switched on or
-     off as the engine can or cannot use one. Nothing is started.
+     off as the engine can or cannot use one. Nothing is started;
+   - speaker labels (`--speaker-sample`): a conversation of the two English
+     Windows voices taking turns (`speakers-script.json`, a sentence's `voice`
+     picks the voice) is imported with "Label speakers" on. Required: every
+     row gets a speaker, which means the bundled speaker models load and run
+     on this machine. Extra: each voice keeps one label and the two voices
+     get different ones (synthetic voices are easy; real meetings are not).
 3. **Import with Qwen3-ASR and a glossary** (`import-smoke.mjs --engine qwen`)
    - the app downloads the Qwen3-ASR model (two files, 2.4 GB) itself and
      checks their sizes and SHA-256;

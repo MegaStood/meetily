@@ -3,7 +3,15 @@
 // `navigate` and `evaluate`, so the whole flow can be tested with a fake app.
 
 import { CdpError, PageSilent } from './cdp.mjs';
-import { dialogLayoutProblems, evaluateTranscript, glossaryHits, wordAccuracy } from './checks.mjs';
+import {
+  dialogLayoutProblems,
+  evaluateTranscript,
+  glossaryHits,
+  speakerAgreement,
+  speakerLabelsOf,
+  validateScript,
+  wordAccuracy,
+} from './checks.mjs';
 import { sleep, waitFor } from './tauri-app.mjs';
 
 export const IMPORT_EVENTS = ['import-progress', 'import-warning', 'import-error', 'import-complete'];
@@ -42,13 +50,14 @@ export function splitterSetting(spanSecs) {
   return { mode: 'hybrid', hybrid: { target_span_ms: Math.round(spanSecs * 1000) } };
 }
 
-/** Transcript rows of the app as `{ text, start, end }`, earliest first. */
+/** Transcript rows of the app as `{ text, start, end, speaker }`, earliest first. */
 export function toRows(transcripts) {
   return transcripts
     .map((row) => ({
       text: String(row.text ?? ''),
       start: Number(row.audio_start_time),
       end: Number(row.audio_end_time),
+      speaker: row.speaker ? String(row.speaker) : null,
     }))
     .sort((a, b) => a.start - b.start);
 }
@@ -130,8 +139,8 @@ export async function ensureModel(app, report, options, now = Date.now) {
 }
 
 /** The arguments of the app's import command for one recording. */
-export function importArguments({ engine, model }, { samplePath, title, language, splitter, glossary }) {
-  return {
+export function importArguments({ engine, model }, { samplePath, title, language, splitter, glossary, speakerLabels }) {
+  const args = {
     sourcePath: samplePath,
     title,
     language: engine.sendsLanguage ? (language ?? null) : null,
@@ -140,6 +149,9 @@ export function importArguments({ engine, model }, { samplePath, title, language
     splitter: splitter ?? null,
     glossary: engine.takesGlossary ? (glossary ?? null) : null,
   };
+  // Sent only when asked for, like the dialogs' "Label speakers" switch.
+  if (speakerLabels) args.speakerLabels = true;
+  return args;
 }
 
 /**
@@ -150,6 +162,7 @@ export async function waitForImport(app, options, { pause = sleep, now = Date.no
   const started = now();
   const deadline = started + options.importTimeoutMs;
   const stages = [];
+  const warnings = [];
   let idlePolls = 0;
   // Asks the page; a page that has stopped answering ends the wait with the
   // moment and the last stage, because nothing more can be learned from it.
@@ -168,13 +181,16 @@ export async function waitForImport(app, options, { pause = sleep, now = Date.no
       if (event.name === 'import-error') {
         throw new Error(`the app reported: ${JSON.stringify(event.payload)}`);
       }
+      if (event.name === 'import-warning') {
+        warnings.push([event.payload?.warning, event.payload?.details].filter(Boolean).join(': '));
+      }
       const stage = event.payload?.stage;
       if (event.name === 'import-progress' && stage && stages.at(-1) !== stage) stages.push(stage);
     }
     const busy = await ask(() => app.invoke('is_import_in_progress_command'));
     const meetings = await ask(() => app.invoke('api_get_meetings', {}));
     const meeting = meetings.find((candidate) => candidate.title === options.title);
-    if (meeting && !busy) return { meeting, stages };
+    if (meeting && !busy) return { meeting, stages, warnings };
 
     idlePolls = busy ? 0 : idlePolls + 1;
     if (idlePolls >= 5) {
@@ -444,6 +460,72 @@ export async function lookAtRetranscribeDialog(app, report, artifacts, meeting, 
   }
 }
 
+/**
+ * Imports a short conversation between two voices with speaker labels on.
+ * Required: the import labels every row (this runs the bundled speaker models
+ * on this machine). Extra: each voice keeps one label and the two voices get
+ * different ones; with synthetic voices that is a hint, not proof, of how
+ * real meetings go. Afterwards the meeting page is pictured with the names.
+ */
+export async function checkSpeakerLabels(app, report, artifacts, options, timing = {}) {
+  const name = 'Speaker labels are made for every row';
+  const told = 'The two voices get different speaker labels';
+  const { samplePath, script } = options.speakerTrial;
+  const problems = validateScript(script);
+  if (problems.length) {
+    report.fail(name, `speaker script: ${problems.join('; ')}`);
+    return;
+  }
+  const title = `${options.title}, speakers`;
+  const now = timing.now ?? Date.now;
+  try {
+    const started = now();
+    await app.invoke(
+      'start_import_audio_command',
+      importArguments(engineChoice(options), {
+        samplePath,
+        title,
+        language: script.language,
+        splitter: splitterSetting(options.spanSecs),
+        speakerLabels: true,
+      }),
+    );
+    const outcome = await waitForImport(app, { ...options, title }, timing);
+    const seconds = (now() - started) / 1000;
+    const page = await app.invoke('api_get_meeting_transcripts', { meetingId: outcome.meeting.id, limit: 500, offset: 0 });
+    const rows = toRows(page.transcripts ?? []).filter((row) => row.text.trim());
+    const unlabelled = rows.filter((row) => !row.speaker).length;
+    const labels = speakerLabelsOf(rows);
+    report.check(
+      name,
+      rows.length > 0 && unlabelled === 0,
+      unlabelled || rows.length === 0
+        ? `${unlabelled} of ${rows.length} rows have no speaker` + (outcome.warnings.length ? `; the app warned: ${outcome.warnings.join(' / ')}` : '')
+        : `${rows.length} rows, speakers ${labels.join(', ')}; import done in ${seconds.toFixed(0)} s` +
+            (outcome.stages.length ? `; stages: ${outcome.stages.join(', ')}` : ''),
+    );
+    const agreement = speakerAgreement(script, rows);
+    report.check(
+      told,
+      agreement.ok,
+      agreement.byVoice.map((entry) => `voice ${entry.voice} -> ${entry.labels.join(' + ')}`).join('; ') +
+        (agreement.unfound ? `; ${agreement.unfound} sentences not found in the transcript` : ''),
+      { required: false },
+    );
+    report.table(
+      'Conversation of two synthetic voices, with speaker labels',
+      ['From', 'To', 'Speaker', 'Text'],
+      rows.map((row) => [`${row.start.toFixed(1)} s`, `${row.end.toFixed(1)} s`, row.speaker ?? '-', row.text]),
+    );
+    await app.navigate(`/meeting-details?id=${encodeURIComponent(outcome.meeting.id)}`);
+    await (timing.pause ?? sleep)(3000);
+    await artifacts.screenshot('05-speaker-labels');
+  } catch (error) {
+    await artifacts.screenshot('05-speaker-labels-problem').catch(() => {});
+    report.fail(name, error.message);
+  }
+}
+
 /** The whole flow, from the first page of the freshly installed app. */
 export async function runImportScenario({ app, report, script, options, artifacts, timing = {} }) {
   const page = await app.waitUntilReady(options.readyTimeoutMs);
@@ -469,6 +551,7 @@ export async function runImportScenario({ app, report, script, options, artifact
   if (pageShown) await lookAtRetranscribeDialog(app, report, artifacts, imported.meeting, options, timing);
 
   if (options.glossaryTrial) await compareGlossary(app, report, options, timing);
+  if (options.speakerTrial) await checkSpeakerLabels(app, report, artifacts, options, timing);
 }
 
 export const DEFAULT_OPTIONS = Object.freeze({
@@ -477,6 +560,7 @@ export const DEFAULT_OPTIONS = Object.freeze({
   spanSecs: 20,
   title: 'Smoke test meeting',
   glossaryTrial: null, // { samplePath, script } to compare a glossary's effect
+  speakerTrial: null, // { samplePath, script } of a two-voice conversation for speaker labels
   minRows: 2,
   minCoverage: 0.7,
   pollMs: 2000,

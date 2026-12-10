@@ -16,6 +16,8 @@ import {
   validateScript,
   wordAccuracy,
   wordChanges,
+  speakerAgreement,
+  speakerLabelsOf,
 } from '../lib/checks.mjs';
 
 const sampleScript = JSON.parse(readFileSync(new URL('../sample-script.json', import.meta.url), 'utf8'));
@@ -210,4 +212,50 @@ test('dialogLayoutProblems names a dialog that is too high or too wide, cut-off 
     ['the dialog is 500 px wide, the window only 400 px', 'the start button was not found'],
   );
   assert.deepEqual(dialogLayoutProblems({ dialog: null, viewport }), ['the dialog could not be measured']);
+});
+
+const twoVoices = {
+  sentences: [
+    { voice: 1, text: 'The port budget.', keywords: ['port'] },
+    { voice: 0, text: 'The supplier in October.', keywords: ['supplier'] },
+    { voice: 1, text: 'Agreed by Wednesday.', keywords: ['wednesday'] },
+  ],
+};
+
+test('speakerAgreement passes when each voice keeps its own label', () => {
+  const rows = [
+    { text: 'the port budget', speaker: 'Speaker 1' },
+    { text: 'the supplier in october', speaker: 'Speaker 2' },
+    { text: 'agreed by wednesday', speaker: 'Speaker 1' },
+  ];
+  assert.deepEqual(speakerAgreement(twoVoices, rows), {
+    ok: true,
+    unfound: 0,
+    byVoice: [
+      { voice: 0, labels: ['Speaker 2'] },
+      { voice: 1, labels: ['Speaker 1'] },
+    ],
+  });
+  assert.deepEqual(speakerLabelsOf(rows), ['Speaker 1', 'Speaker 2']);
+});
+
+test('speakerAgreement fails for a split voice, a shared label, a missing label or a lost sentence', () => {
+  const split = [
+    { text: 'the port budget', speaker: 'Speaker 1' },
+    { text: 'the supplier in october', speaker: 'Speaker 2' },
+    { text: 'agreed by wednesday', speaker: 'Speaker 3' },
+  ];
+  assert.equal(speakerAgreement(twoVoices, split).ok, false);
+  const shared = split.map((row) => ({ ...row, speaker: 'Speaker 1' }));
+  assert.equal(speakerAgreement(twoVoices, shared).ok, false);
+  const none = split.map((row) => ({ ...row, speaker: null }));
+  assert.deepEqual(speakerAgreement(twoVoices, none).byVoice, [
+    { voice: 0, labels: ['none'] },
+    { voice: 1, labels: ['none'] },
+  ]);
+  assert.equal(speakerAgreement(twoVoices, none).ok, false);
+  const lost = [split[0], split[1]];
+  assert.equal(speakerAgreement(twoVoices, lost).unfound, 1);
+  assert.equal(speakerAgreement(twoVoices, lost).ok, false);
+  assert.deepEqual(speakerLabelsOf(none), []);
 });

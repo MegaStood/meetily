@@ -50,6 +50,7 @@ jobs:
           "SMOKE_OUT=$(Join-Path $env:RUNNER_TEMP 'smoke-out')" >> $env:GITHUB_ENV
           "SMOKE_SAMPLE=$(Join-Path $env:RUNNER_TEMP 'smoke-sample\weekly-planning-meeting.wav')" >> $env:GITHUB_ENV
           "SMOKE_NAMES_SAMPLE=$(Join-Path $env:RUNNER_TEMP 'smoke-sample\project-names.wav')" >> $env:GITHUB_ENV
+          "SMOKE_SPEAKERS_SAMPLE=$(Join-Path $env:RUNNER_TEMP 'smoke-sample\two-voices.wav')" >> $env:GITHUB_ENV
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -106,6 +107,11 @@ jobs:
             -ScriptJson .\.github\smoke-windows\glossary-script.json `
             -OutWav $env:SMOKE_NAMES_SAMPLE `
             -MinSeconds 10
+          # A conversation between the two English voices, for speaker labels.
+          .\.github\smoke-windows\make-sample.ps1 `
+            -ScriptJson .\.github\smoke-windows\speakers-script.json `
+            -OutWav $env:SMOKE_SPEAKERS_SAMPLE `
+            -MinSeconds 20
 
       - name: Install and start
         id: install
@@ -128,7 +134,8 @@ jobs:
             --app-exe "${{ steps.install.outputs.app_exe }}" `
             --sample $env:SMOKE_SAMPLE `
             --out $env:SMOKE_OUT `
-            --engine parakeet
+            --engine parakeet `
+            --speaker-sample $env:SMOKE_SPEAKERS_SAMPLE
 
       - name: Import with Qwen3-ASR and a glossary
         # The app downloads the Qwen3-ASR model (2.4 GB) itself, imports the
@@ -201,7 +208,7 @@ jobs:
               Write-Host "Copied $logs"
             }
           }
-          foreach ($sample in @($env:SMOKE_SAMPLE, $env:SMOKE_NAMES_SAMPLE)) {
+          foreach ($sample in @($env:SMOKE_SAMPLE, $env:SMOKE_NAMES_SAMPLE, $env:SMOKE_SPEAKERS_SAMPLE)) {
             if (Test-Path $sample) { Copy-Item $sample $env:SMOKE_OUT }
           }
           Get-ChildItem -Recurse $env:SMOKE_OUT | Select-Object FullName, Length | Format-Table -AutoSize

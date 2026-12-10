@@ -1,0 +1,15 @@
+{
+  "description": "A short synthetic conversation between two Windows text-to-speech voices (voice 0 and voice 1, in turns). The smoke test imports it with speaker labels on and checks that each voice keeps one label and that the two voices get different labels. Each keyword occurs in exactly one sentence.",
+  "language": "en",
+  "speakers": 2,
+  "sentences": [
+    { "voice": 1, "text": "Good afternoon, this is the budget review for the port project.", "pause_ms": 500, "keywords": ["afternoon", "budget", "port"] },
+    { "voice": 1, "text": "We spent most of the money on steel and concrete this quarter.", "pause_ms": 900, "keywords": ["steel", "quarter"] },
+    { "voice": 0, "text": "Thank you. The supplier raised its prices by four percent in October.", "pause_ms": 500, "keywords": ["supplier", "october", "percent"] },
+    { "voice": 0, "text": "I suggest we compare two other offers before January.", "pause_ms": 900, "keywords": ["compare", "january"] },
+    { "voice": 1, "text": "Agreed. Please send me the list of offers by Wednesday.", "pause_ms": 900, "keywords": ["agreed", "wednesday"] },
+    { "voice": 0, "text": "I will. The second item is the hiring plan for the design team.", "pause_ms": 900, "keywords": ["hiring", "design"] },
+    { "voice": 1, "text": "We need two engineers and one planner before the summer.", "pause_ms": 900, "keywords": ["engineers", "summer"] },
+    { "voice": 0, "text": "Then I will ask human resources to advertise the jobs next week.", "pause_ms": 0, "keywords": ["human", "advertise", "jobs"] }
+  ]
+}

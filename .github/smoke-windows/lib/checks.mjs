@@ -230,3 +230,40 @@ export function dialogLayoutProblems({ dialog, viewport, content, start }) {
   }
   return problems;
 }
+
+/**
+ * How the speaker labels of the rows match the voices of a two-voice script.
+ * Each sentence is found by its keywords; its label is the label of the first
+ * row that holds one of them. `ok` when every voice keeps one label and no two
+ * voices share one. Rows without a label count as the label "none".
+ */
+export function speakerAgreement(script, rows) {
+  const indexes = sentenceRows(script, rows);
+  const labelsOfVoice = new Map();
+  let unfound = 0;
+  script.sentences.forEach((sentence, position) => {
+    const index = indexes[position];
+    if (index < 0) {
+      unfound += 1;
+      return;
+    }
+    const voice = Number(sentence.voice ?? 0);
+    const label = rows[index].speaker ?? 'none';
+    if (!labelsOfVoice.has(voice)) labelsOfVoice.set(voice, new Set());
+    labelsOfVoice.get(voice).add(label);
+  });
+  const voices = [...labelsOfVoice.keys()].sort((a, b) => a - b);
+  const byVoice = voices.map((voice) => ({ voice, labels: [...labelsOfVoice.get(voice)].sort() }));
+  const firstLabels = byVoice.map((entry) => entry.labels[0]);
+  const ok =
+    unfound === 0 &&
+    byVoice.length >= 2 &&
+    byVoice.every((entry) => entry.labels.length === 1 && entry.labels[0] !== 'none') &&
+    new Set(firstLabels).size === firstLabels.length;
+  return { ok, byVoice, unfound };
+}
+
+/** Distinct speaker labels of the rows, in order of first appearance. */
+export function speakerLabelsOf(rows) {
+  return [...new Set(rows.map((row) => row.speaker).filter(Boolean))];
+}

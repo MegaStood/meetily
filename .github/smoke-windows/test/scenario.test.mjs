@@ -23,6 +23,7 @@ import { CommandFailed } from '../lib/tauri-app.mjs';
 
 const script = JSON.parse(readFileSync(new URL('../sample-script.json', import.meta.url), 'utf8'));
 const glossaryScript = JSON.parse(readFileSync(new URL('../glossary-script.json', import.meta.url), 'utf8'));
+const speakersScript = JSON.parse(readFileSync(new URL('../speakers-script.json', import.meta.url), 'utf8'));
 
 function fakeClock() {
   let time = 0;
@@ -191,12 +192,12 @@ test('splitterSetting matches what the import dialog sends', () => {
 test('toRows maps and sorts the app rows', () => {
   assert.deepEqual(
     toRows([
-      { text: 'b', audio_start_time: 5, audio_end_time: 6 },
+      { text: 'b', audio_start_time: 5, audio_end_time: 6, speaker: 'Speaker 2' },
       { text: 'a', audio_start_time: 1, audio_end_time: 2 },
     ]),
     [
-      { text: 'a', start: 1, end: 2 },
-      { text: 'b', start: 5, end: 6 },
+      { text: 'a', start: 1, end: 2, speaker: null },
+      { text: 'b', start: 5, end: 6, speaker: 'Speaker 2' },
     ],
   );
 });
@@ -538,4 +539,93 @@ test('the Export button selector matches the component', () => {
   );
   const title = EXPORT_BUTTON.match(/title="([^"]+)"/)[1];
   assert.ok(component.includes(`'${title}'`), 'the button title in the app changed; update EXPORT_BUTTON');
+});
+
+/** The two-voice conversation as the app returns it: one row per turn, labelled by `labelOf(voice)`. */
+function conversationRows(labelOf = (voice) => `Speaker ${voice === 1 ? 1 : 2}`) {
+  const rows = [];
+  for (const sentence of speakersScript.sentences) {
+    const last = rows.at(-1);
+    if (last && last.voice === sentence.voice) last.text += ` ${sentence.text}`;
+    else rows.push({ voice: sentence.voice, text: sentence.text });
+  }
+  return rows.map((row, index) => ({
+    id: `s-${index}`,
+    text: row.text,
+    audio_start_time: index * 5,
+    audio_end_time: index * 5 + 4.5,
+    speaker: labelOf(row.voice),
+  }));
+}
+
+const speakerTrial = { samplePath: 'C:\\smoke\\two-voices.wav', script: speakersScript };
+const speakerCheck = (report, name = 'Speaker labels are made for every row') => report.checks.find((entry) => entry.name === name);
+
+test('the speaker trial imports the conversation with labels on and checks both voices', async () => {
+  const { app, report, shots } = await runWith(
+    { transcriptsOf: (title) => (title.endsWith(', speakers') ? conversationRows() : null) },
+    { speakerTrial },
+  );
+  assert.deepEqual(failedNames(report), []);
+  const imports = app.calls.filter((call) => call.command === 'start_import_audio_command').map((call) => call.payload);
+  assert.equal(imports.length, 2);
+  assert.equal(imports[0].speakerLabels, undefined, 'the main import leaves speaker labels off');
+  assert.equal(imports[1].speakerLabels, true);
+  assert.equal(imports[1].sourcePath, 'C:\\smoke\\two-voices.wav');
+  assert.equal(imports[1].title, `${DEFAULT_OPTIONS.title}, speakers`);
+  assert.deepEqual(imports[1].splitter, splitterSetting(DEFAULT_OPTIONS.spanSecs));
+
+  assert.equal(speakerCheck(report).status, 'pass');
+  assert.match(speakerCheck(report).detail, /6 rows, speakers Speaker 1, Speaker 2/);
+  const told = speakerCheck(report, 'The two voices get different speaker labels');
+  assert.equal(told.status, 'pass');
+  assert.equal(told.required, false);
+  assert.equal(told.detail, 'voice 0 -> Speaker 2; voice 1 -> Speaker 1');
+  assert.ok(report.tables.some((table) => table.title.startsWith('Conversation of two synthetic voices')));
+  assert.equal(app.navigated.at(-1), '/meeting-details?id=m-2');
+  assert.equal(shots.at(-1), '05-speaker-labels');
+});
+
+test('rows without speakers fail the run and show the app\'s warning', async () => {
+  const { report } = await runWith(
+    {
+      events: [
+        [{ name: 'import-progress', payload: { stage: 'vad' } }],
+        [{ name: 'import-progress', payload: { stage: 'transcribing' } }],
+        [],
+        [{ name: 'import-warning', payload: { warning: 'Speakers could not be labelled', details: 'model file missing' } }],
+      ],
+      transcriptsOf: (title) => (title.endsWith(', speakers') ? conversationRows(() => undefined) : null),
+    },
+    { speakerTrial },
+  );
+  assert.equal(report.ok, false);
+  assert.deepEqual(failedNames(report), ['Speaker labels are made for every row', 'The two voices get different speaker labels']);
+  assert.match(speakerCheck(report).detail, /6 of 6 rows have no speaker; the app warned: Speakers could not be labelled: model file missing/);
+});
+
+test('two voices under one label only fail the extra check', async () => {
+  const { report } = await runWith(
+    { transcriptsOf: (title) => (title.endsWith(', speakers') ? conversationRows(() => 'Speaker 1') : null) },
+    { speakerTrial },
+  );
+  assert.ok(report.ok);
+  const told = speakerCheck(report, 'The two voices get different speaker labels');
+  assert.equal(told.status, 'fail');
+  assert.equal(told.detail, 'voice 0 -> Speaker 1; voice 1 -> Speaker 1');
+});
+
+test('a speaker trial that breaks is reported as a failure', async () => {
+  const { report, shots } = await runWith({ failImportOf: (payload) => payload.title.endsWith(', speakers') }, { speakerTrial });
+  assert.equal(report.ok, false);
+  assert.match(speakerCheck(report).detail, /Import already in progress/);
+  assert.equal(shots.at(-1), '05-speaker-labels-problem');
+});
+
+test('the speaker script is a usable conversation of two voices', () => {
+  const voices = speakersScript.sentences.map((sentence) => sentence.voice);
+  assert.deepEqual([...new Set(voices)].sort(), [0, 1]);
+  const turns = voices.filter((voice, index) => index === 0 || voices[index - 1] !== voice).length;
+  assert.ok(turns >= 4, 'the voices take turns more than once');
+  assert.equal(speakersScript.speakers, 2);
 });

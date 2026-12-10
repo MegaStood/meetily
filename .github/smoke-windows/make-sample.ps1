@@ -25,10 +25,22 @@ try {
   Write-Host "Installed voices:"
   $voices | ForEach-Object { Write-Host ("  {0} ({1})" -f $_.Name, $_.Culture.Name) }
 
-  $english = $voices | Where-Object { $_.Culture.Name -like 'en-*' } | Select-Object -First 1
-  if (-not $english) { throw "No English text-to-speech voice is installed on this machine." }
+  $englishVoices = @($voices | Where-Object { $_.Culture.Name -like 'en-*' })
+  if ($englishVoices.Count -eq 0) { throw "No English text-to-speech voice is installed on this machine." }
+  $english = $englishVoices[0]
   $synth.SelectVoice($english.Name)
   Write-Host "Using voice: $($english.Name)"
+
+  # A sentence may name a voice by number (0 = the first English voice), for
+  # a conversation between several voices.
+  $wanted = @($meeting.sentences | Where-Object { $null -ne $_.voice } | ForEach-Object { [int]$_.voice })
+  if ($wanted.Count -gt 0) {
+    $most = ($wanted | Measure-Object -Maximum).Maximum
+    if ($most -ge $englishVoices.Count) {
+      throw "The script asks for voice $most, but only $($englishVoices.Count) English voice(s) are installed."
+    }
+    0..$most | ForEach-Object { Write-Host ("Voice {0}: {1}" -f $_, $englishVoices[$_].Name) }
+  }
 
   $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(
     16000,
@@ -36,7 +48,13 @@ try {
     [System.Speech.AudioFormat.AudioChannel]::Mono)
   $prompt = New-Object System.Speech.Synthesis.PromptBuilder($english.Culture)
   foreach ($sentence in $meeting.sentences) {
-    $prompt.AppendText([string]$sentence.text)
+    if ($null -ne $sentence.voice) {
+      $prompt.StartVoice($englishVoices[[int]$sentence.voice])
+      $prompt.AppendText([string]$sentence.text)
+      $prompt.EndVoice()
+    } else {
+      $prompt.AppendText([string]$sentence.text)
+    }
     if ([int]$sentence.pause_ms -gt 0) {
       $prompt.AppendBreak([TimeSpan]::FromMilliseconds([int]$sentence.pause_ms))
     }

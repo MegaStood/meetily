@@ -8,6 +8,7 @@
 //          --out <folder> [--script <json>] [--engine parakeet|whisper|qwen]
 //          [--model <name>] [--span-secs 20] [--title <meeting title>]
 //          [--glossary-sample <wav> --glossary-script <json>]
+//          [--speaker-sample <wav> --speaker-script <json>]
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, win32 as winPath } from 'node:path';
@@ -38,6 +39,8 @@ function readOptions() {
       title: { type: 'string', default: DEFAULT_OPTIONS.title },
       'glossary-sample': { type: 'string' },
       'glossary-script': { type: 'string', default: join(here, 'glossary-script.json') },
+      'speaker-sample': { type: 'string' },
+      'speaker-script': { type: 'string', default: join(here, 'speakers-script.json') },
       'debug-port': { type: 'string', default: '9333' },
     },
   });
@@ -62,6 +65,13 @@ function readOptions() {
         ? {
             samplePath: resolve(values['glossary-sample']),
             script: JSON.parse(readFileSync(resolve(values['glossary-script']), 'utf8')),
+          }
+        : null,
+      // A conversation of two voices, imported with speaker labels on.
+      speakerTrial: values['speaker-sample']
+        ? {
+            samplePath: resolve(values['speaker-sample']),
+            script: JSON.parse(readFileSync(resolve(values['speaker-script']), 'utf8')),
           }
         : null,
     },
