@@ -13,7 +13,12 @@ keyboard. It runs in the workflow `.github/workflows/smoke-windows.yml`.
 2. **Import with audio splitting** (`import-smoke.mjs`)
    - the installed app is started with a debugging connection to its page
      (the DevTools protocol of WebView2, on this machine only), so the test can
-     call the same commands the app's own pages call;
+     call the same commands the app's own pages call. GitHub's Windows machines
+     run everything as administrator, and WebView2 then ignores the usual
+     `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` variable, so the test writes the
+     machine-wide setting `HKLM\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments`
+     for `meetily.exe` and removes it afterwards. Never do this on a real PC:
+     the port lets any local program control the app's page;
    - the app creates its database and downloads the Whisper `base` model itself;
    - a synthetic recording is imported with "Split at pauses" set to 20 s;
    - the transcript must have several rows, contain at least 70 % of the

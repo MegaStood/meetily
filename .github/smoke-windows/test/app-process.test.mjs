@@ -2,7 +2,15 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 
-import { debuggingEnv, startApp, stopApp, waitForDebugger } from '../lib/app-process.mjs';
+import {
+  POLICY_KEY,
+  allowDebugging,
+  debuggingEnv,
+  disallowDebugging,
+  startApp,
+  stopApp,
+  waitForDebugger,
+} from '../lib/app-process.mjs';
 
 function fakeClock() {
   let time = 0;
@@ -62,4 +70,21 @@ test('stopApp ends a running app and leaves a stopped one alone', () => {
   stopApp({ pid: 4243, stopped: () => ({ code: 0 }) }, runner);
   stopApp(null, runner);
   assert.deepEqual(calls, [['taskkill', '/PID', '4242', '/T', '/F']]);
+});
+
+test('allowDebugging writes the machine-wide setting for the app and reports refusal', () => {
+  const calls = [];
+  const runner = (command, args) => { calls.push([command, ...args]); return { status: calls.length === 1 ? 0 : 1 }; };
+  assert.equal(allowDebugging('meetily.exe', 9333, runner), true);
+  assert.equal(allowDebugging('meetily.exe', 9333, runner), false, 'no administrator rights');
+  assert.deepEqual(calls[0], [
+    'reg', 'add', 'HKLM\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments',
+    '/v', 'meetily.exe', '/t', 'REG_SZ', '/d', '--remote-debugging-port=9333 --remote-allow-origins=*', '/f',
+  ]);
+});
+
+test('disallowDebugging removes the setting again', () => {
+  const calls = [];
+  disallowDebugging('meetily.exe', (command, args) => { calls.push([command, ...args]); return { status: 0 }; });
+  assert.deepEqual(calls, [['reg', 'delete', POLICY_KEY, '/v', 'meetily.exe', '/f']]);
 });

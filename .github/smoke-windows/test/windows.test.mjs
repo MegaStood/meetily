@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  endAppProcesses,
   findInstalledExe,
   installDirCandidates,
   parseCsvLine,
@@ -91,4 +92,12 @@ test('webviewCommandLines asks Windows for the web view processes', () => {
   assert.deepEqual(webviewCommandLines(runner), ['x\\msedgewebview2.exe --embedded-browser-webview=1']);
   assert.equal(calls[0][0], 'powershell');
   assert.match(calls[0].at(-1), /Win32_Process/);
+});
+
+test('endAppProcesses ends the app and the web view processes it started', () => {
+  const calls = [];
+  endAppProcesses('meetily.exe', (command, args) => { calls.push([command, ...args]); return { status: 0, stdout: '' }; });
+  assert.deepEqual(calls[0], ['taskkill', '/IM', 'meetily.exe', '/T', '/F']);
+  assert.equal(calls[1][0], 'powershell');
+  assert.match(calls[1].at(-1), /msedgewebview2\.exe.*--webview-exe-name=meetily\.exe.*Stop-Process/);
 });

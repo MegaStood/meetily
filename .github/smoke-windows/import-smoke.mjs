@@ -8,17 +8,17 @@
 //          --out <folder> [--script <json>] [--model base] [--span-secs 20]
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, win32 as winPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { startApp, stopApp, waitForDebugger } from './lib/app-process.mjs';
+import { allowDebugging, disallowDebugging, startApp, stopApp, waitForDebugger } from './lib/app-process.mjs';
 import { CdpSession, listTargets, pickPageTarget } from './lib/cdp.mjs';
 import { validateScript } from './lib/checks.mjs';
 import { Report } from './lib/report.mjs';
 import { DEFAULT_OPTIONS, runImportScenario } from './lib/scenario.mjs';
 import { TauriApp, waitFor } from './lib/tauri-app.mjs';
-import { webviewCommandLines } from './lib/windows.mjs';
+import { endAppProcesses, webviewCommandLines } from './lib/windows.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -61,6 +61,7 @@ async function main() {
 
   let process_ = null;
   let session = null;
+  const exeName = winPath.basename(options.appExe);
   const artifacts = {
     async screenshot(name) {
       if (session) writeFileSync(join(options.outDir, `${name}.png`), await session.screenshot());
@@ -68,9 +69,14 @@ async function main() {
   };
 
   try {
+    endAppProcesses(exeName);
+    const machineWide = allowDebugging(exeName, options.debugPort);
     process_ = startApp(options.appExe, options.debugPort);
     const version = await waitForDebugger(process_, options.debugPort);
-    report.pass('The installed app starts and its page can be reached', `web view: ${version.Browser ?? 'unknown version'}`);
+    report.pass(
+      'The installed app starts and its page can be reached',
+      `web view: ${version.Browser ?? 'unknown version'}; debugging port set ${machineWide ? 'machine-wide for the test' : 'through the environment'}`,
+    );
 
     const target = await waitFor(async () => pickPageTarget(await listTargets(options.debugPort)), {
       timeoutMs: 60_000,
@@ -92,6 +98,8 @@ async function main() {
   } finally {
     if (session) session.close();
     stopApp(process_);
+    endAppProcesses(exeName);
+    disallowDebugging(exeName);
   }
 
   report.note(

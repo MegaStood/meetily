@@ -1,5 +1,6 @@
 // Starts the installed app so that its web view accepts a debugging
-// connection from this machine, and stops it again.
+// connection from this machine, and stops it again. Only meant for a test
+// machine: a debugging port lets any local program control the app's page.
 
 import { spawn } from 'node:child_process';
 
@@ -9,13 +10,39 @@ import { run } from './windows.mjs';
 
 const BROWSER_ARGUMENTS = 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS';
 
+/** Machine-wide WebView2 setting: extra browser arguments per app .exe name. */
+export const POLICY_KEY = 'HKLM\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
+
+/** Browser arguments that open a debugging port for programs on this machine. */
+export function debuggingArguments(port) {
+  return `--remote-debugging-port=${port} --remote-allow-origins=*`;
+}
+
 /**
- * The environment that makes WebView2 open a debugging port on this machine.
- * WebView2 adds these arguments to the ones the app passes itself.
+ * The environment that makes WebView2 open the debugging port. WebView2 adds
+ * these arguments to the ones the app passes itself, but only for an app that
+ * does not run as administrator.
  */
 export function debuggingEnv(env, port) {
-  const wanted = [`--remote-debugging-port=${port}`, '--remote-allow-origins=*'];
-  return { ...env, [BROWSER_ARGUMENTS]: [env[BROWSER_ARGUMENTS], ...wanted].filter(Boolean).join(' ') };
+  return { ...env, [BROWSER_ARGUMENTS]: [env[BROWSER_ARGUMENTS], debuggingArguments(port)].filter(Boolean).join(' ') };
+}
+
+/**
+ * Writes the machine-wide setting that gives the app the debugging port.
+ * An app that runs as administrator, as everything does on GitHub's Windows
+ * machines, ignores the environment variable and only accepts this setting
+ * (see "For an elevated host app" in Microsoft's WebView2 security guide).
+ * Returns false when the setting could not be written, which is normal
+ * without administrator rights.
+ */
+export function allowDebugging(exeName, port, runner = run) {
+  const added = runner('reg', ['add', POLICY_KEY, '/v', exeName, '/t', 'REG_SZ', '/d', debuggingArguments(port), '/f']);
+  return added.status === 0;
+}
+
+/** Removes the setting written by `allowDebugging`. */
+export function disallowDebugging(exeName, runner = run) {
+  runner('reg', ['delete', POLICY_KEY, '/v', exeName, '/f']);
 }
 
 /** Starts the app; `stopped()` tells how it ended, or null while it runs. */

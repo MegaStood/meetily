@@ -106,6 +106,7 @@ test('launchCheck passes when the app keeps running and closes it afterwards', a
     ['taskkill', '/IM', 'meetily.exe', '/T', '/F'],
   ]);
   assert.equal(calls.filter((call) => call[0] === 'tasklist').length, 1, 'the title is looked up until it is found');
+  assert.match(calls.at(-1).at(-1), /--webview-exe-name=meetily\.exe/, 'leftover web view processes are ended too');
 });
 
 test('launchCheck fails when the app exits right away', async () => {

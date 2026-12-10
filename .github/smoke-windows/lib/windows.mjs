@@ -105,3 +105,16 @@ export function webviewCommandLines(runner = run) {
   const query = "Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | ForEach-Object { $_.CommandLine }";
   return parseWebviewCommandLines(runner('powershell', ['-NoProfile', '-Command', query]).stdout);
 }
+
+/**
+ * Ends every process of the app, and the web view processes it started, so
+ * that the next start does not meet a leftover of the previous one.
+ */
+export function endAppProcesses(exeName, runner = run) {
+  runner('taskkill', ['/IM', exeName, '/T', '/F']);
+  const leftovers =
+    "Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | " +
+    `Where-Object { $_.CommandLine -like '*--webview-exe-name=${exeName}*' } | ` +
+    'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }';
+  runner('powershell', ['-NoProfile', '-Command', leftovers]);
+}

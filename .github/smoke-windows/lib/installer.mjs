@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs';
 import { win32 as winPath } from 'node:path';
 
 import { sleep } from './tauri-app.mjs';
-import { findInstalledExe, parseWindowTitle, run } from './windows.mjs';
+import { endAppProcesses, findInstalledExe, parseWindowTitle, run } from './windows.mjs';
 
 /** Programs the app needs next to its own .exe. */
 export const HELPERS = ['llama-helper.exe', 'ffmpeg.exe'];
@@ -95,6 +95,6 @@ export async function launchCheck(appExe, report, { settleMs = 20_000, runner = 
   );
 
   if (child.pid) runner('taskkill', ['/PID', String(child.pid), '/T', '/F']);
-  runner('taskkill', ['/IM', winPath.basename(appExe), '/T', '/F']);
+  endAppProcesses(winPath.basename(appExe), runner);
   await pause(3000);
 }
