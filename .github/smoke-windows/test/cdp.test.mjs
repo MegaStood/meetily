@@ -10,6 +10,8 @@ import {
   CdpConnection,
   CdpError,
   CdpSession,
+  NoAnswer,
+  PageSilent,
   debuggerVersion,
   functionCall,
   listTargets,
@@ -141,6 +143,17 @@ test('a connection reports refusal, time limits and a closed socket', async () =
   const waiting = connection.send('Runtime.evaluate', {}, { timeoutMs: 5000 });
   connection.close();
   await assert.rejects(waiting, /the connection to the app closed/);
+});
+
+test('a page that does not answer a script in time is reported as silent', async () => {
+  const Socket = fakeSocketClass((message) => (message.method === 'Page.enable' ? { result: {} } : null));
+  const session = await CdpSession.attach('ws://app', { WebSocketImpl: Socket, scriptTimeoutMs: 30 });
+  const silent = await session.execute('return 1;').catch((error) => error);
+  assert.ok(silent instanceof PageSilent && silent instanceof CdpError);
+  assert.equal(silent.message, "the app's page gave no answer for 0 s");
+  assert.equal(new PageSilent(20_000).message, "the app's page gave no answer for 20 s");
+  await assert.rejects(session.screenshot(), NoAnswer, 'the screenshot does not wait longer than a script');
+  assert.equal(new CdpSession({}).scriptTimeoutMs, 20_000);
 });
 
 // The same client against a real browser. It needs a Chromium-based browser,

@@ -51,8 +51,14 @@ tag in the message of a commit that should not start that job. A new push to a
 branch also cancels a build of that branch that is still running.
 
 The job summary shows every check. The uploaded `smoke-windows-…` file holds
-the reports, the screenshots, the app's own logs and the
-sample recording.
+the reports, the screenshots, the app's own logs, everything the app printed
+(`app-output.log`, which includes messages of the speech libraries that are in
+no log file) and the sample recording.
+
+When a check fails, the report also says what Windows knows about the app at
+that moment: whether its process still runs and responds, how much processor
+time it uses, any crash or hang record Windows wrote, and the last lines the
+app printed. A page that stops answering is reported after 20 s as such.
 
 ## Layout
 
@@ -63,5 +69,6 @@ sample recording.
 | `lib/tauri-app.mjs` | calling the app's commands from its page |
 | `lib/cdp.mjs`, `lib/app-process.mjs` | starting the app and the DevTools connection to its page |
 | `lib/windows.mjs`, `lib/installer.mjs` | Windows specifics |
+| `lib/diagnostics.mjs` | what Windows knows about the app when a check fails |
 | `lib/report.mjs` | the summary table |
 | `test/*.test.mjs` | unit tests; they run anywhere: `node --test ".github/smoke-windows/test/*.test.mjs"` (set `SMOKE_BROWSER_BIN` to a Chromium-based browser to also test the connection against a real one) |

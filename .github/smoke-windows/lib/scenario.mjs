@@ -2,6 +2,7 @@
 // needs an `app` with `waitUntilReady`, `invoke`, `recordEvents`, `takeEvents`,
 // `navigate` and `evaluate`, so the whole flow can be tested with a fake app.
 
+import { CdpError, PageSilent } from './cdp.mjs';
 import { evaluateTranscript } from './checks.mjs';
 import { sleep, waitFor } from './tauri-app.mjs';
 
@@ -54,19 +55,32 @@ export async function ensureWhisperModel(app, report, options, now = Date.now) {
  * reason the app gave.
  */
 export async function waitForImport(app, options, { pause = sleep, now = Date.now } = {}) {
-  const deadline = now() + options.importTimeoutMs;
+  const started = now();
+  const deadline = started + options.importTimeoutMs;
   const stages = [];
   let idlePolls = 0;
+  // Asks the page; a page that has stopped answering ends the wait with the
+  // moment and the last stage, because nothing more can be learned from it.
+  const ask = (question) =>
+    question().catch((error) => {
+      if (!(error instanceof PageSilent)) throw error;
+      const reached = stages.length ? `the last stage it reported was "${stages.at(-1)}"` : 'it had reported no stage yet';
+      throw new Error(`${error.message}, ${Math.round((now() - started) / 1000)} s after the import started; ${reached}`);
+    });
   for (;;) {
-    for (const event of await app.takeEvents().catch(() => [])) {
+    const events = await ask(() => app.takeEvents()).catch((error) => {
+      if (error instanceof CdpError) return []; // events are not recorded
+      throw error;
+    });
+    for (const event of events) {
       if (event.name === 'import-error') {
         throw new Error(`the app reported: ${JSON.stringify(event.payload)}`);
       }
       const stage = event.payload?.stage;
       if (event.name === 'import-progress' && stage && stages.at(-1) !== stage) stages.push(stage);
     }
-    const busy = await app.invoke('is_import_in_progress_command');
-    const meetings = await app.invoke('api_get_meetings', {});
+    const busy = await ask(() => app.invoke('is_import_in_progress_command'));
+    const meetings = await ask(() => app.invoke('api_get_meetings', {}));
     const meeting = meetings.find((candidate) => candidate.title === options.title);
     if (meeting && !busy) return { meeting, stages };
 

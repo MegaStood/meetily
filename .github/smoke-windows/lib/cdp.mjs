@@ -10,6 +10,28 @@ export class CdpError extends Error {
   }
 }
 
+/** The connection is open, but a command got no answer in time. */
+export class NoAnswer extends CdpError {
+  constructor(method, timeoutMs) {
+    super(`${method}: no answer after ${timeoutMs} ms`);
+    this.name = 'NoAnswer';
+    this.method = method;
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+/**
+ * The app's page did not run a script in time. The page normally answers at
+ * once, so this means the app has frozen or is ending.
+ */
+export class PageSilent extends CdpError {
+  constructor(timeoutMs) {
+    super(`the app's page gave no answer for ${Math.round(timeoutMs / 1000)} s`);
+    this.name = 'PageSilent';
+    this.timeoutMs = timeoutMs;
+  }
+}
+
 /** The web view's answer to `/json/version`, or null while it is not up. */
 export async function debuggerVersion(port, fetchImpl = globalThis.fetch) {
   try {
@@ -100,7 +122,7 @@ export class CdpConnection {
       const id = this.nextId++;
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new CdpError(`${method}: no answer after ${timeoutMs} ms`));
+        reject(new NoAnswer(method, timeoutMs));
       }, timeoutMs);
       this.pending.set(id, { method, resolve, reject, timer });
       this.socket.send(JSON.stringify({ id, method, params }));
@@ -144,23 +166,29 @@ export function functionCall(script, args = []) {
  * works on top of this.
  */
 export class CdpSession {
-  constructor(connection) {
+  /** `scriptTimeoutMs`: how long a script in the page may take to answer. */
+  constructor(connection, { scriptTimeoutMs = 20_000 } = {}) {
     this.connection = connection;
+    this.scriptTimeoutMs = scriptTimeoutMs;
   }
 
   /** Connects to the debugging address of a page target. */
-  static async attach(webSocketUrl, options) {
-    const session = new CdpSession(await CdpConnection.open(webSocketUrl, options));
+  static async attach(webSocketUrl, options = {}) {
+    const session = new CdpSession(await CdpConnection.open(webSocketUrl, options), options);
     await session.connection.send('Page.enable');
     return session;
   }
 
-  /** Runs `script` as a function body in the page; `arguments` holds `args`. */
+  /**
+   * Runs `script` as a function body in the page; `arguments` holds `args`.
+   * Throws `PageSilent` when the page does not answer in time.
+   */
   async execute(script, args = []) {
-    const answer = await this.connection.send('Runtime.evaluate', {
-      expression: functionCall(script, args),
-      returnByValue: true,
-    });
+    const answer = await this.connection
+      .send('Runtime.evaluate', { expression: functionCall(script, args), returnByValue: true }, { timeoutMs: this.scriptTimeoutMs })
+      .catch((error) => {
+        throw error instanceof NoAnswer ? new PageSilent(this.scriptTimeoutMs) : error;
+      });
     if (answer.exceptionDetails) {
       const details = answer.exceptionDetails;
       throw new CdpError(`script failed: ${details.exception?.description ?? details.text}`);
@@ -186,7 +214,7 @@ export class CdpSession {
 
   /** The visible page as PNG bytes. */
   async screenshot() {
-    const answer = await this.connection.send('Page.captureScreenshot', { format: 'png' });
+    const answer = await this.connection.send('Page.captureScreenshot', { format: 'png' }, { timeoutMs: this.scriptTimeoutMs });
     return Buffer.from(answer.data, 'base64');
   }
 

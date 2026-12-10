@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { fstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { spawn } from 'node:child_process';
 
 import {
   POLICY_KEY,
@@ -44,6 +48,37 @@ test('startApp starts the app with the debugging environment and tracks its end'
   assert.match(calls[0].options.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, /--remote-debugging-port=9333/);
   child.emit('exit', 1, null);
   assert.deepEqual(app.stopped(), { code: 1, signal: null });
+});
+
+test('startApp sends what the app prints to a file when asked to', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'smoke-output-'));
+  const outputPath = join(folder, 'app-output.log');
+  try {
+    const { calls, spawnImpl } = fakeSpawn();
+    startApp('app.exe', 9333, { spawnImpl, env: {} });
+    assert.equal(calls[0].options.stdio, 'ignore', 'nothing is kept without a file');
+
+    startApp('app.exe', 9333, { spawnImpl, env: {}, outputPath });
+    const [input, out, err] = calls[1].options.stdio;
+    assert.equal(input, 'ignore');
+    assert.equal(out, err, 'both streams go to the same file');
+    assert.throws(() => fstatSync(out), /EBADF/, 'the test closed its own copy of the file');
+
+    // A real program: its error output ends up in the file, after what was there.
+    let child;
+    const realSpawn = (exe, args, options) => {
+      child = spawn(process.execPath, ['-e', 'console.log("to output"); console.error("to error output")'], { ...options, detached: false });
+      child.unref = () => {}; // the test waits for this program
+      return child;
+    };
+    startApp('app.exe', 9333, { spawnImpl: realSpawn, env: process.env, outputPath });
+    await once(child, 'exit');
+    const written = readFileSync(outputPath, 'utf8');
+    assert.match(written, /to output/);
+    assert.match(written, /to error output/);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test('waitForDebugger returns the version once the web view answers', async () => {

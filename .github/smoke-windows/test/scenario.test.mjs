@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
+import { CdpError, PageSilent } from '../lib/cdp.mjs';
 import { Report } from '../lib/report.mjs';
 import {
   DEFAULT_OPTIONS,
@@ -190,6 +191,35 @@ test('waitForImport gives up after the time limit', async () => {
     waitForImport(app, { ...DEFAULT_OPTIONS, importTimeoutMs: 10_000, pollMs: 2000 }, fakeClock()),
     /still running after 10 s/,
   );
+});
+
+test('a page that stops answering ends the wait with the moment and the last stage', async () => {
+  const app = fakeApp({ busyAnswers: [true], events: [[{ name: 'import-progress', payload: { stage: 'transcribing' } }]] });
+  const invoke = app.invoke;
+  let polls = 0;
+  app.invoke = async (command, payload) => {
+    if (command === 'is_import_in_progress_command' && ++polls > 2) throw new PageSilent(20_000);
+    return invoke(command, payload);
+  };
+  await assert.rejects(
+    waitForImport(app, { ...DEFAULT_OPTIONS, pollMs: 2000 }, fakeClock()),
+    { message: 'the app\'s page gave no answer for 20 s, 4 s after the import started; the last stage it reported was "transcribing"' },
+  );
+
+  const early = fakeApp({ events: [] });
+  early.takeEvents = async () => { throw new PageSilent(20_000); };
+  await assert.rejects(waitForImport(early, DEFAULT_OPTIONS, fakeClock()), /0 s after the import started; it had reported no stage yet/);
+});
+
+test('events that cannot be read do not stop the wait, other problems do', async () => {
+  const unrecorded = fakeApp();
+  unrecorded.takeEvents = async () => { throw new CdpError('script failed: no recorder'); };
+  await unrecorded.invoke('start_import_audio_command', {});
+  assert.equal((await waitForImport(unrecorded, DEFAULT_OPTIONS, fakeClock())).meeting.id, 'm-1');
+
+  const broken = fakeApp();
+  broken.takeEvents = async () => { throw new TypeError('not a function'); };
+  await assert.rejects(waitForImport(broken, DEFAULT_OPTIONS, fakeClock()), TypeError);
 });
 
 test('a transcript in one long row fails the splitting checks', async () => {

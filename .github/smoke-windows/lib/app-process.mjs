@@ -3,6 +3,7 @@
 // machine: a debugging port lets any local program control the app's page.
 
 import { spawn } from 'node:child_process';
+import { closeSync, openSync } from 'node:fs';
 
 import { debuggerVersion } from './cdp.mjs';
 import { sleep } from './tauri-app.mjs';
@@ -45,9 +46,21 @@ export function disallowDebugging(exeName, runner = run) {
   runner('reg', ['delete', POLICY_KEY, '/v', exeName, '/f']);
 }
 
-/** Starts the app; `stopped()` tells how it ended, or null while it runs. */
-export function startApp(appExe, port, { spawnImpl = spawn, env = process.env } = {}) {
-  const child = spawnImpl(appExe, [], { stdio: 'ignore', detached: true, env: debuggingEnv(env, port) });
+/**
+ * Starts the app; `stopped()` tells how it ended, or null while it runs.
+ * With `outputPath`, what the app prints (including messages of the speech
+ * libraries, which are in no log file) is added to that file.
+ */
+export function startApp(appExe, port, { spawnImpl = spawn, env = process.env, outputPath = null } = {}) {
+  const output = outputPath ? openSync(outputPath, 'a') : null;
+  let child;
+  try {
+    const stdio = output === null ? 'ignore' : ['ignore', output, output];
+    child = spawnImpl(appExe, [], { stdio, detached: true, env: debuggingEnv(env, port) });
+  } finally {
+    // The app holds its own copy of the file; this one is no longer needed.
+    if (output !== null) closeSync(output);
+  }
   child.unref?.();
   let ended = null;
   child.on('exit', (code, signal) => { ended = { code, signal }; });

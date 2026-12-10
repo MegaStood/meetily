@@ -118,6 +118,37 @@ jobs:
             --sample $env:SMOKE_SAMPLE `
             --out $env:SMOKE_OUT
 
+      - name: Describe the graphics of the test machine
+        # The installers are built for graphics cards (Vulkan) and this machine
+        # has none. What Windows offers instead is written down here, because
+        # it decides how the speech model can run.
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Write-Host '--- Display adapters'
+          Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion, AdapterCompatibility
+          Write-Host '--- Vulkan loader'
+          $loader = Join-Path $env:SystemRoot 'System32\vulkan-1.dll'
+          if (Test-Path $loader) {
+            (Get-Item $loader).VersionInfo | Format-List FileName, FileVersion, CompanyName
+          } else {
+            Write-Host "none at $loader"
+          }
+          Write-Host '--- Vulkan drivers registered for the machine'
+          foreach ($key in @('HKLM:\SOFTWARE\Khronos\Vulkan\Drivers', 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers')) {
+            if (Test-Path $key) {
+              Get-Item $key | Select-Object -ExpandProperty Property | ForEach-Object { Write-Host "$key : $_" }
+            } else {
+              Write-Host "$key : not there"
+            }
+          }
+          Write-Host '--- Vulkan drivers registered by display drivers'
+          Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue } |
+            Select-Object DriverDesc, VulkanDriverName | Format-List
+          exit 0
+
       - name: Collect the app logs
         if: always()
         shell: pwsh
@@ -133,10 +164,11 @@ jobs:
           }
           if (Test-Path $env:SMOKE_SAMPLE) { Copy-Item $env:SMOKE_SAMPLE $env:SMOKE_OUT }
           Get-ChildItem -Recurse $env:SMOKE_OUT | Select-Object FullName, Length | Format-Table -AutoSize
-          # The end of the app's own log, for reading in the job log. The test
-          # machine is fresh and the recording synthetic, so nothing private is in it.
+          # The end of the app's own log and of what it printed, for reading in
+          # the job log. The test machine is fresh and the recording synthetic,
+          # so nothing private is in them.
           Get-ChildItem -Recurse -Path $env:SMOKE_OUT -Filter *.log |
-            Where-Object { $_.FullName -like '*app-logs-*' } |
+            Where-Object { $_.FullName -like '*app-logs-*' -or $_.Name -eq 'app-output.log' } |
             ForEach-Object {
               Write-Host "::group::$($_.Name) (last 250 lines)"
               Get-Content -Path $_.FullName -Tail 250

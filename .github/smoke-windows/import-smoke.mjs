@@ -15,6 +15,7 @@ import { parseArgs } from 'node:util';
 import { allowDebugging, disallowDebugging, startApp, stopApp, waitForDebugger } from './lib/app-process.mjs';
 import { CdpSession, listTargets, pickPageTarget } from './lib/cdp.mjs';
 import { validateScript } from './lib/checks.mjs';
+import { describeAppState } from './lib/diagnostics.mjs';
 import { Report } from './lib/report.mjs';
 import { DEFAULT_OPTIONS, runImportScenario } from './lib/scenario.mjs';
 import { TauriApp, waitFor } from './lib/tauri-app.mjs';
@@ -62,6 +63,7 @@ async function main() {
   let process_ = null;
   let session = null;
   const exeName = winPath.basename(options.appExe);
+  const appOutput = join(options.outDir, 'app-output.log');
   const artifacts = {
     async screenshot(name) {
       if (session) writeFileSync(join(options.outDir, `${name}.png`), await session.screenshot());
@@ -71,7 +73,7 @@ async function main() {
   try {
     endAppProcesses(exeName);
     const machineWide = allowDebugging(exeName, options.debugPort);
-    process_ = startApp(options.appExe, options.debugPort);
+    process_ = startApp(options.appExe, options.debugPort, { outputPath: appOutput });
     const version = await waitForDebugger(process_, options.debugPort);
     report.pass(
       'The installed app starts and its page can be reached',
@@ -96,6 +98,11 @@ async function main() {
       report.note(lines.length ? `Web view process: \`${lines.join('` and `')}\`` : 'No web view process of the app was running.');
     }
   } finally {
+    if (!report.ok && process_) {
+      // Ask Windows what the app is doing before it is stopped.
+      const appName = exeName.replace(/\.exe$/i, '');
+      for (const note of describeAppState(process_, appName, { outputPath: appOutput })) report.note(note);
+    }
     if (session) session.close();
     stopApp(process_);
     endAppProcesses(exeName);
