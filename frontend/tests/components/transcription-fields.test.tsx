@@ -99,3 +99,22 @@ test('terms beyond the limit are announced as not used', () => {
   const renderer = render(<GlossaryField value={long} onChange={() => {}} provider="qwen-asr" />);
   expect(textOf(renderer)).toContain('The glossary is full');
 });
+
+// ---- dialog body ------------------------------------------------------------
+
+test('the dialog body scrolls instead of growing past the window, and can be narrower than its content', async () => {
+  const { TranscriptionDialogBody } = await import('../../src/components/TranscriptionDialogBody');
+  const renderer = render(
+    <TranscriptionDialogBody>
+      <p>options</p>
+    </TranscriptionDialogBody>
+  );
+  const body = renderer.root.findByProps({ 'data-testid': 'transcription-dialog-body' });
+  const classes = String(body.props.className).split(/\s+/);
+  // Height limited by the window, with a scroll bar: the buttons below stay in view.
+  expect(classes.some((name) => /^max-h-\[calc\(100vh-.+\)\]$/.test(name))).toBe(true);
+  expect(classes).toContain('overflow-y-auto');
+  // May shrink below the width of a long model name instead of widening the dialog.
+  expect(classes).toContain('min-w-0');
+  expect(textOf(renderer)).toContain('options');
+});

@@ -23,12 +23,13 @@ import { useConfig } from '@/contexts/ConfigContext';
 import { useTranscriptionModels, ModelOption } from '@/hooks/useTranscriptionModels';
 import Analytics from '@/lib/analytics';
 import { AudioSplitterOptions } from '../AudioSplitterOptions';
+import { TranscriptionDialogBody } from '../TranscriptionDialogBody';
 import { TranscriptionLanguageField } from '../TranscriptionLanguageField';
 import { GlossaryField } from '../GlossaryField';
 import { QwenAsrModelCard } from '../QwenAsrModelCard';
 import { languageToSend } from '@/lib/transcription-language';
 import { glossaryToSend, readGlossary, writeGlossary } from '@/lib/glossary';
-import { findModel, modelOptionLabel, writeLastModelKey } from '@/lib/transcription-models';
+import { findModel, modelHintFor, modelOptionLabel, writeLastModelKey } from '@/lib/transcription-models';
 import {
   DEFAULT_SPLITTER_CHOICE,
   SplitterChoice,
@@ -323,7 +324,7 @@ export function RetranscribeDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 py-4">
+        <TranscriptionDialogBody>
           {/* Language: each engine has its own list */}
           {!isProcessing && !error && (
             <TranscriptionLanguageField
@@ -356,7 +357,7 @@ export function RetranscribeDialog({
                 <QwenAsrModelCard modelName={selectedModelDetails.name} onReady={fetchModels} />
               ) : (
                 <p className="text-xs text-muted-foreground">
-                  Choose a transcription model
+                  {modelHintFor(selectedModelDetails) ?? 'Choose a transcription model'}
                 </p>
               )}
             </div>
@@ -405,7 +406,7 @@ export function RetranscribeDialog({
               <p className="text-sm text-red-800">{error}</p>
             </div>
           )}
-        </div>
+        </TranscriptionDialogBody>
 
         <DialogFooter>
           {!isProcessing && !error && (

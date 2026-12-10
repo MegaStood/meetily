@@ -3,6 +3,7 @@ import {
   LAST_BATCH_MODEL_KEY,
   ModelOption,
   findModel,
+  modelHintFor,
   modelKey,
   modelOptionLabel,
   pickDefaultModelKey,
@@ -24,11 +25,11 @@ describe('Qwen3-ASR models in the list', () => {
     expect(missing).toEqual({
       provider: 'qwen-asr',
       name: 'qwen3-asr-1.7b-q8',
-      displayName: '🌏 Qwen3-ASR 1.7B (Cantonese, Mandarin, English)',
+      displayName: '🌏 Qwen3-ASR 1.7B',
       size_mb: 2403,
       needsDownload: true,
     });
-    expect(modelOptionLabel(missing)).toBe('🌏 Qwen3-ASR 1.7B (Cantonese, Mandarin, English) (2.3 GB, not downloaded)');
+    expect(modelOptionLabel(missing)).toBe('🌏 Qwen3-ASR 1.7B (2.3 GB, not downloaded)');
   });
 
   test('a downloaded model is ready, a downloading one is not', () => {
@@ -42,6 +43,20 @@ describe('Qwen3-ASR models in the list', () => {
   test('labels of the other engines keep their size in MB or GB', () => {
     expect(modelOptionLabel(parakeet)).toBe('⚡ Parakeet (670 MB)');
     expect(modelOptionLabel(whisper)).toBe('🏠 Whisper: large-v3 (3.0 GB)');
+  });
+
+  test('every label is short enough for the model list of a dialog', () => {
+    // About 48 characters fit in the list of the narrower dialog.
+    for (const model of [whisper, parakeet, qwenReady, qwenMissing]) {
+      expect(modelOptionLabel(model).length).toBeLessThanOrEqual(48);
+    }
+  });
+
+  test('the languages of Qwen3-ASR are said under the list, not in the label', () => {
+    expect(modelHintFor(qwenReady)).toContain('Cantonese, Mandarin and English');
+    expect(modelHintFor(whisper)).toBeNull();
+    expect(modelHintFor(parakeet)).toBeNull();
+    expect(modelHintFor(undefined)).toBeNull();
   });
 });
 

@@ -46,7 +46,7 @@ export function qwenAsrModelOptions(models: QwenAsrModelInfo[]): ModelOption[] {
   return models.map((model) => ({
     provider: QWEN_ASR_PROVIDER,
     name: model.name,
-    displayName: `🌏 ${modelDisplayName(model.name)} (Cantonese, Mandarin, English)`,
+    displayName: `🌏 ${modelDisplayName(model.name)}`,
     size_mb: model.size_mb,
     needsDownload: !isModelReady(model.status),
   }));
@@ -75,7 +75,21 @@ export function pickDefaultModelKey(
   return fallback ? modelKey(fallback) : '';
 }
 
-/** Label of a model in a dialog's list. */
+/** What Qwen3-ASR is for, shown under the model list while it is selected. */
+export const QWEN_ASR_MODEL_HINT = 'Understands Cantonese, Mandarin and English, also mixed in one meeting.';
+
+/**
+ * One line about the selected model for the space under the model list, or
+ * null when there is nothing particular to say about it.
+ */
+export function modelHintFor(model: ModelOption | undefined): string | null {
+  return model?.provider === QWEN_ASR_PROVIDER ? QWEN_ASR_MODEL_HINT : null;
+}
+
+/**
+ * Label of a model in a dialog's list. Kept short: the list is as narrow as
+ * the dialog, and a label that does not fit is cut off.
+ */
 export function modelOptionLabel(model: ModelOption): string {
   const size = model.size_mb >= 1024 ? `${(model.size_mb / 1024).toFixed(1)} GB` : `${Math.round(model.size_mb)} MB`;
   return model.needsDownload

@@ -36,12 +36,13 @@ import { useRouter } from 'next/navigation';
 import { useSidebar } from '../Sidebar/SidebarProvider';
 import { useTranscriptionModels, ModelOption } from '@/hooks/useTranscriptionModels';
 import { AudioSplitterOptions } from '../AudioSplitterOptions';
+import { TranscriptionDialogBody } from '../TranscriptionDialogBody';
 import { TranscriptionLanguageField } from '../TranscriptionLanguageField';
 import { GlossaryField } from '../GlossaryField';
 import { QwenAsrModelCard } from '../QwenAsrModelCard';
 import { languageToSend } from '@/lib/transcription-language';
 import { glossaryToSend, readGlossary, writeGlossary } from '@/lib/glossary';
-import { findModel, modelOptionLabel, writeLastModelKey } from '@/lib/transcription-models';
+import { findModel, modelHintFor, modelOptionLabel, writeLastModelKey } from '@/lib/transcription-models';
 import {
   DEFAULT_SPLITTER_CHOICE,
   SplitterChoice,
@@ -290,7 +291,7 @@ export function ImportAudioDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 py-4">
+        <TranscriptionDialogBody>
           {/* File selection / info */}
           {!isProcessing && !error && (
             <>
@@ -401,8 +402,12 @@ export function ImportAudioDialog({
                               ))}
                             </SelectContent>
                           </Select>
-                          {modelNeedsDownload && selectedModel && (
+                          {modelNeedsDownload && selectedModel ? (
                             <QwenAsrModelCard modelName={selectedModel.name} onReady={fetchModels} />
+                          ) : (
+                            modelHintFor(selectedModel) && (
+                              <p className="text-xs text-muted-foreground">{modelHintFor(selectedModel)}</p>
+                            )
                           )}
                         </div>
                       )}
@@ -452,7 +457,7 @@ export function ImportAudioDialog({
               <p className="text-sm text-red-800">{error}</p>
             </div>
           )}
-        </div>
+        </TranscriptionDialogBody>
 
         <DialogFooter>
           {!isProcessing && !error && (
