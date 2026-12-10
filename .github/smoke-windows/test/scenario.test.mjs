@@ -175,6 +175,7 @@ test('a healthy app passes every check', async () => {
   assert.match(report.toMarkdown(), /Parakeet parakeet-tdt-0\.6b-v3-int8 \(670 MB\) downloaded by the app/);
   assert.deepEqual(app.navigated, ['/meeting-details?id=m-1']);
   assert.match(report.toMarkdown(), /stages: vad, transcribing/);
+  assert.match(report.toMarkdown(), /Word for word: 0 of the \d+ script words were replaced, left out or added \(word error rate 0\.0 %\)/);
   assert.equal(report.tables[0].rows.length, 4);
 });
 

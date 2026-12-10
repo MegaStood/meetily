@@ -9,6 +9,8 @@ import {
   keywordCoverage,
   longestRowSeconds,
   normalizeWords,
+  wordAccuracy,
+  wordChanges,
   sentenceRows,
   timestampProblems,
   validateScript,
@@ -120,4 +122,30 @@ test('evaluateTranscript fails on one row, poor recognition and long rows', () =
 test('evaluateTranscript fails an empty transcript on order too', () => {
   const failed = evaluateTranscript(script, [], {}).filter((result) => !result.ok).map((result) => result.name);
   assert.ok(failed.includes('The sentences appear in the order they were spoken'));
+});
+
+test('wordChanges counts replaced, missing and added words', () => {
+  const words = (text) => text.split(' ').filter(Boolean);
+  assert.equal(wordChanges(words('the notes will be shared by email'), words('the notes will be shared by email')), 0);
+  assert.equal(wordChanges(words('the notes will be shared by email'), words('the notes by email')), 3, 'three left out');
+  assert.equal(wordChanges(words('people asked for coffee'), words('people ask for coffee')), 1, 'one replaced');
+  assert.equal(wordChanges(words('good morning'), words('a very good morning')), 2, 'two added');
+  assert.equal(wordChanges(words('a b c d'), words('a x c')), 2, 'one replaced and one left out');
+  assert.equal(wordChanges([], words('two words')), 2);
+  assert.equal(wordChanges(words('two words'), []), 2);
+  assert.equal(wordChanges([], []), 0);
+});
+
+test('wordAccuracy compares the whole script with all rows, ignoring case and punctuation', () => {
+  const spoken = { sentences: [{ text: 'Good morning, everyone.' }, { text: 'The notes will be shared by email tonight.' }] };
+  const exact = wordAccuracy(spoken, [{ text: 'good morning everyone' }, { text: 'The notes will be shared by email tonight' }]);
+  assert.deepEqual(exact, { words: 11, changes: 0, errorRate: 0 });
+
+  const slips = wordAccuracy(spoken, [{ text: 'Good morning everyone. The notes by email tonigh.' }]);
+  assert.equal(slips.words, 11);
+  assert.equal(slips.changes, 4);
+  assert.ok(Math.abs(slips.errorRate - 4 / 11) < 1e-12);
+
+  assert.deepEqual(wordAccuracy(spoken, []), { words: 11, changes: 11, errorRate: 1 });
+  assert.ok(Number.isNaN(wordAccuracy({ sentences: [] }, []).errorRate));
 });

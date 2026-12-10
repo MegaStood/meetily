@@ -100,6 +100,35 @@ export function longestRowSeconds(rows) {
 }
 
 /**
+ * The smallest number of word changes (a word replaced, left out or added)
+ * that turns `spoken` into `heard`. Both are lists of words.
+ */
+export function wordChanges(spoken, heard) {
+  let previous = Array.from({ length: heard.length + 1 }, (_, column) => column);
+  for (let row = 1; row <= spoken.length; row += 1) {
+    const current = [row];
+    for (let column = 1; column <= heard.length; column += 1) {
+      const replaced = previous[column - 1] + (spoken[row - 1] === heard[column - 1] ? 0 : 1);
+      current[column] = Math.min(replaced, previous[column] + 1, current[column - 1] + 1);
+    }
+    previous = current;
+  }
+  return previous[heard.length];
+}
+
+/**
+ * How close the transcript is to the script, word for word: the number of
+ * script words, the word changes between the two and their share (the word
+ * error rate). Case and punctuation do not count.
+ */
+export function wordAccuracy(script, rows) {
+  const spoken = normalizeWords(script.sentences.map((sentence) => sentence.text).join(' '));
+  const heard = normalizeWords(rows.map((row) => row.text).join(' '));
+  const changes = wordChanges(spoken, heard);
+  return { words: spoken.length, changes, errorRate: spoken.length ? changes / spoken.length : Number.NaN };
+}
+
+/**
  * All transcript checks in one place. Each result is
  * `{ name, ok, detail }`; the transcript passes when every `ok` is true.
  */

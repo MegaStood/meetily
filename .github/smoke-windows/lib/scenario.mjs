@@ -3,7 +3,7 @@
 // `navigate` and `evaluate`, so the whole flow can be tested with a fake app.
 
 import { CdpError, PageSilent } from './cdp.mjs';
-import { evaluateTranscript } from './checks.mjs';
+import { evaluateTranscript, wordAccuracy } from './checks.mjs';
 import { sleep, waitFor } from './tauri-app.mjs';
 
 export const IMPORT_EVENTS = ['import-progress', 'import-warning', 'import-error', 'import-complete'];
@@ -183,6 +183,11 @@ export async function importAndCheck(app, report, script, options, timing = {}) 
   })) {
     report.check(result.name, result.ok, result.detail);
   }
+  const accuracy = wordAccuracy(script, rows);
+  report.note(
+    `Word for word: ${accuracy.changes} of the ${accuracy.words} script words were replaced, left out or added ` +
+      `(word error rate ${(accuracy.errorRate * 100).toFixed(1)} %). Not a pass or fail check.`,
+  );
   report.table(
     'Transcript of the synthetic sample',
     ['From', 'To', 'Text'],
