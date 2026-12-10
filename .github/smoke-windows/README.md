@@ -27,7 +27,11 @@ keyboard. It runs in the workflow `.github/workflows/smoke-windows.yml`.
      script's keywords, keep the spoken order, and have row times inside the
      recording with no row longer than the requested piece;
    - extra, reported but not required: the meeting page shows the transcript
-     and the Export button with its formats (screenshots are saved).
+     and the Export button with its formats (screenshots are saved);
+   - extra: the re-transcribe dialog of that meeting is opened with the model
+     under test preselected. It must fit in the app window with its start
+     button in view, show that model, and have the glossary box switched on or
+     off as the engine can or cannot use one. Nothing is started.
 3. **Import with Qwen3-ASR and a glossary** (`import-smoke.mjs --engine qwen`)
    - the app downloads the Qwen3-ASR model (two files, 2.4 GB) itself and
      checks their sizes and SHA-256;
@@ -45,7 +49,9 @@ keyboard. It runs in the workflow `.github/workflows/smoke-windows.yml`.
      below a Windows user name with such characters. llama.cpp opens the audio
      encoder file through a narrow-character path, which the helper prepares
      for at start. It must transcribe the first 25 s of the sample; the report
-     gives the time the work took per second of audio.
+     gives the time the work took per second of audio;
+   - the request carries a made-up glossary term, and the helper's diagnostic
+     output must not repeat it: a person's glossary does not belong there.
 
 The recording is made on the test machine by `make-sample.ps1`: the Windows
 text-to-speech voice reads `sample-script.json`, with pauses of known length
@@ -68,7 +74,9 @@ between the sentences. No real recording or transcript is involved.
   Windows voice of the test machine speaks English only.
 - The glossary with Whisper (Whisper cannot run here, see above).
 - Recording from a microphone, summaries, other languages than English.
-- How the app looks beyond the saved screenshots.
+- The import dialog: it opens after a Windows "Open file" window, which the
+  test does not operate. It shares its options with the re-transcribe dialog.
+- How the app looks beyond the saved screenshots and the measured dialog.
 
 ## How to run it
 

@@ -12,6 +12,15 @@ export const NON_ENGLISH_FOLDER = '測試 模型 é';
 export const NON_ENGLISH_AUDIO = '錄音 première.f32';
 
 /**
+ * A made-up name sent to the helper as a glossary term. It is not spoken in
+ * the sample; it is there to see whether the helper repeats the prompt (and
+ * with it a person's glossary) in its diagnostic output.
+ */
+export const PROMPT_MARKER = 'Quillfeather';
+/** The glossary sentence as the app writes it, with the marker as its only term. */
+export const PROMPT_WITH_MARKER = `Names and terms that may be spoken: ${PROMPT_MARKER}.`;
+
+/**
  * Reads a PCM WAV file. Returns its format and the bytes of the samples.
  * Throws with a plain reason for anything that is not PCM WAV.
  */
@@ -120,6 +129,28 @@ export function judgeAnswer(answer, expected, { minShare = 0.6 } = {}) {
     ok: share >= minShare,
     detail:
       `${found.length} of ${expected.length} keywords found in ${words.length} words; ` +
-      `${audio.toFixed(1)} s of audio in ${seconds.toFixed(1)} s including loading the model${speed}`,
+      `${audio.toFixed(1)} s of audio in ${seconds.toFixed(1)} s, loading the model not counted${speed}`,
   };
+}
+
+/**
+ * Whether the helper kept the prompt to itself: `log` is its diagnostic
+ * output, `marker` a word that only the prompt contained.
+ */
+export function judgeDiagnostics(log, marker = PROMPT_MARKER) {
+  const lines = String(log).split(/\r?\n/);
+  const leaks = lines.filter((line) => line.includes(marker));
+  if (leaks.length === 0) {
+    return { ok: true, detail: `"${marker}", sent as a glossary term, is in none of the ${lines.length} lines` };
+  }
+  return {
+    ok: false,
+    detail: `"${marker}", sent as a glossary term, is repeated in ${leaks.length} of ${lines.length} lines, first: ${leaks[0].trim().slice(0, 120)}`,
+  };
+}
+
+/** How the model files got into the trial folder, in words. */
+export function describeLinks(how) {
+  const kinds = [...new Set(how)];
+  return kinds.length === 1 ? `both ${kinds[0]}` : how.join(', ');
 }

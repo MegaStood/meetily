@@ -3,11 +3,39 @@
 // `navigate` and `evaluate`, so the whole flow can be tested with a fake app.
 
 import { CdpError, PageSilent } from './cdp.mjs';
-import { evaluateTranscript, glossaryHits, wordAccuracy } from './checks.mjs';
+import { dialogLayoutProblems, evaluateTranscript, glossaryHits, wordAccuracy } from './checks.mjs';
 import { sleep, waitFor } from './tauri-app.mjs';
 
 export const IMPORT_EVENTS = ['import-progress', 'import-warning', 'import-error', 'import-complete'];
 export const EXPORT_BUTTON = 'button[title="Save the transcript as a memo file"]';
+export const RETRANSCRIBE_BUTTON = 'button[title="Retranscribe to enhance your recorded audio"]';
+export const GLOSSARY_BOX = 'textarea[aria-label="Glossary"]';
+/** Where the dialogs remember the model of the last import or re-transcription. */
+export const LAST_MODEL_KEY = 'batchTranscriptionModel';
+/** Part of the note the Qwen3-ASR language list shows for mixed meetings. */
+export const MIXED_MEETING_NOTE = 'Choose Chinese (Mandarin)';
+
+/** What the open dialog looks like; null until its model list is there. */
+const DIALOG_STATE = `
+  const dialog = document.querySelector('[role="dialog"]');
+  if (!dialog) return null;
+  const box = (node) => {
+    const rect = node.getBoundingClientRect();
+    return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+  };
+  const text = dialog.innerText.replace(/\\s+/g, ' ').trim();
+  if (!text.includes('Model')) return null;
+  const glossary = dialog.querySelector(arguments[0]);
+  const start = [...dialog.querySelectorAll('button')].find((button) => /start retranscription/i.test(button.innerText));
+  return {
+    text,
+    choices: [...dialog.querySelectorAll('[role="combobox"]')].map((node) => node.innerText.replace(/\\s+/g, ' ').trim()),
+    dialog: box(dialog),
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+    content: { scrollWidth: dialog.scrollWidth, clientWidth: dialog.clientWidth },
+    glossary: glossary ? { disabled: glossary.disabled } : null,
+    start: start ? { ...box(start), disabled: start.disabled } : null,
+  };`;
 
 /** The splitter setting the import dialog sends for "split at pauses". */
 export function splitterSetting(spanSecs) {
@@ -280,6 +308,7 @@ export async function compareGlossary(app, report, options, timing = {}) {
  * Opens the new meeting in the app's own window and looks for the transcript
  * and the Export button. These are extras: a failure here is reported but
  * does not fail the test, because it steps past the first-run setup pages.
+ * Returns whether the page was shown.
  */
 export async function lookAtMeetingPage(app, report, artifacts, meeting, rows, options, timing = {}) {
   const extra = { required: false };
@@ -308,7 +337,7 @@ export async function lookAtMeetingPage(app, report, artifacts, meeting, rows, o
       seen.error ?? (seen.disabled ? 'the Export button is there but switched off' : 'transcript text and an active Export button found'),
       extra,
     );
-    if (seen.error) return;
+    if (seen.error) return false;
 
     const formats = await app.evaluate(
       `const button = document.querySelector(arguments[0]);
@@ -327,9 +356,91 @@ export async function lookAtMeetingPage(app, report, artifacts, meeting, rows, o
     );
     await artifacts.screenshot('03-export-formats');
     report.check('The Export button offers the memo formats', formats.length >= 4, formats.join('; '), extra);
+    return true;
   } catch (error) {
     await artifacts.screenshot('02-meeting-page-problem').catch(() => {});
     report.fail('The meeting page shows the transcript and the Export button', error.message, extra);
+    return false;
+  }
+}
+
+/**
+ * Opens the re-transcribe dialog of the meeting, with the model under test
+ * remembered as the last one used, and looks at it: does it fit in the app
+ * window, and does it offer the glossary box for this engine? Extras, like
+ * the other page checks. Nothing is started; the dialog is closed again.
+ */
+export async function lookAtRetranscribeDialog(app, report, artifacts, meeting, options, timing = {}) {
+  const extra = { required: false };
+  const fits = 'The re-transcribe dialog fits in the app window';
+  const offers = 'The re-transcribe dialog offers the model and the glossary box';
+  const { engine, model } = engineChoice(options);
+  try {
+    // A fresh page: the format menu of the Export button is still open.
+    await app.navigate(`/meeting-details?id=${encodeURIComponent(meeting.id)}`);
+    await waitFor(
+      () =>
+        app.evaluate(
+          `const [selector, key, value] = arguments;
+           const button = document.querySelector(selector);
+           if (!button) return null;
+           window.localStorage.setItem(key, value);
+           button.click();
+           return true;`,
+          [RETRANSCRIBE_BUTTON, LAST_MODEL_KEY, `${engine.provider}:${model}`],
+        ),
+      { timeoutMs: options.pageTimeoutMs, intervalMs: options.pollMs, describe: () => 'the re-transcribe button was not found', ...timing },
+    );
+    await waitFor(() => app.evaluate(DIALOG_STATE, [GLOSSARY_BOX]), {
+      timeoutMs: options.pageTimeoutMs,
+      intervalMs: options.pollMs,
+      describe: () => 'the dialog did not open with a model list',
+      ...timing,
+    });
+    // Measured once more after the opening animation.
+    await (timing.pause ?? sleep)(1000);
+    const seen = await app.evaluate(DIALOG_STATE, [GLOSSARY_BOX]);
+    await artifacts.screenshot('04-retranscribe-dialog');
+
+    const problems = dialogLayoutProblems(seen);
+    const size = (box) => `${Math.round(box.right - box.left)} x ${Math.round(box.bottom - box.top)} px`;
+    report.check(
+      fits,
+      problems.length === 0,
+      problems.length
+        ? problems.join('; ')
+        : `dialog ${size(seen.dialog)} in a window of ${Math.round(seen.viewport.width)} x ${Math.round(seen.viewport.height)} px, start button in view`,
+      extra,
+    );
+
+    const takesGlossary = Boolean(engine.takesGlossary);
+    const missing = [];
+    const selected = seen.choices.find((choice) => choice.includes(engine.label));
+    if (!selected) missing.push(`no ${engine.label} model is selected (lists show: ${seen.choices.join(' / ')})`);
+    if (!seen.glossary) missing.push('no glossary box');
+    else if (seen.glossary.disabled === takesGlossary) {
+      missing.push(takesGlossary ? 'the glossary box is switched off' : 'the glossary box is not switched off');
+    }
+    if (takesGlossary && !seen.text.includes(MIXED_MEETING_NOTE)) missing.push('no note about mixed meetings');
+    report.check(
+      offers,
+      missing.length === 0,
+      missing.length
+        ? missing.join('; ')
+        : `"${selected}" selected; glossary box ${takesGlossary ? 'ready for typing, note about mixed meetings shown' : 'switched off, as this engine cannot use one'}`,
+      extra,
+    );
+
+    await app
+      .evaluate(
+        `const cancel = [...document.querySelectorAll('[role="dialog"] button')].find((button) => button.innerText.trim() === 'Cancel');
+         if (cancel) cancel.click();
+         return Boolean(cancel);`,
+      )
+      .catch(() => {});
+  } catch (error) {
+    await artifacts.screenshot('04-retranscribe-dialog-problem').catch(() => {});
+    report.fail(fits, error.message, extra);
   }
 }
 
@@ -354,7 +465,8 @@ export async function runImportScenario({ app, report, script, options, artifact
   const imported = await importAndCheck(app, report, script, options, timing);
   if (!imported) return;
 
-  await lookAtMeetingPage(app, report, artifacts, imported.meeting, imported.rows, options, timing);
+  const pageShown = await lookAtMeetingPage(app, report, artifacts, imported.meeting, imported.rows, options, timing);
+  if (pageShown) await lookAtRetranscribeDialog(app, report, artifacts, imported.meeting, options, timing);
 
   if (options.glossaryTrial) await compareGlossary(app, report, options, timing);
 }

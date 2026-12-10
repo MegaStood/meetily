@@ -197,3 +197,36 @@ export function glossaryHits(terms, rows) {
   }
   return { found, missing };
 }
+
+/**
+ * Faults in how a dialog sits in the app window, from what the page measured:
+ * `dialog` and `start` are boxes (`left`, `top`, `right`, `bottom`),
+ * `viewport` is the window's inner size and `content` the dialog's
+ * `scrollWidth` and `clientWidth`. A dialog taller than the window puts its
+ * buttons out of reach; content wider than the dialog is cut off.
+ * One pixel of rounding is allowed.
+ */
+export function dialogLayoutProblems({ dialog, viewport, content, start }) {
+  const problems = [];
+  if (!dialog || !viewport) return ['the dialog could not be measured'];
+  const over = Math.max(-dialog.top, dialog.bottom - viewport.height);
+  if (over > 1) {
+    problems.push(
+      `the dialog is ${Math.round(dialog.bottom - dialog.top)} px high, the window only ${Math.round(viewport.height)} px`,
+    );
+  }
+  if (dialog.left < -1 || dialog.right > viewport.width + 1) {
+    problems.push(
+      `the dialog is ${Math.round(dialog.right - dialog.left)} px wide, the window only ${Math.round(viewport.width)} px`,
+    );
+  }
+  if (content && content.scrollWidth > content.clientWidth + 1) {
+    problems.push(`the content is ${Math.round(content.scrollWidth - content.clientWidth)} px wider than the dialog`);
+  }
+  if (!start) {
+    problems.push('the start button was not found');
+  } else if (start.top < -1 || start.bottom > viewport.height + 1 || start.left < -1 || start.right > viewport.width + 1) {
+    problems.push('the start button is outside the window');
+  }
+  return problems;
+}

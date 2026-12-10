@@ -8,6 +8,10 @@ import {
   DEFAULT_OPTIONS,
   ENGINES,
   EXPORT_BUTTON,
+  GLOSSARY_BOX,
+  LAST_MODEL_KEY,
+  MIXED_MEETING_NOTE,
+  RETRANSCRIBE_BUTTON,
   engineChoice,
   importArguments,
   runImportScenario,
@@ -39,6 +43,28 @@ function appTranscripts(sentences = script.sentences) {
   return rows;
 }
 
+/**
+ * The re-transcribe dialog as the page reports it, for the model the dialog
+ * was told to start with: 450 x 600 px in the middle of a 1100 x 660 window.
+ */
+function dialogFor(remembered = '') {
+  const qwen = remembered.startsWith('qwen-asr:');
+  const choices = qwen
+    ? ['Auto Detect', '🌏 Qwen3-ASR 1.7B (2.3 GB)', 'Standard']
+    : remembered.startsWith('whisper:')
+      ? ['Auto Detect (Original Language)', '🏠 Whisper: base (142 MB)', 'Standard']
+      : ['⚡ Parakeet: parakeet-tdt-0.6b-v3-int8 (670 MB)', 'Standard'];
+  return {
+    text: `Retranscribe Meeting Language ${qwen ? `Meeting mixes Chinese with English? ${MIXED_MEETING_NOTE}: ...` : ''} Model ${choices.join(' ')} Glossary`,
+    choices,
+    dialog: { left: 325, top: 30, right: 775, bottom: 630 },
+    viewport: { width: 1100, height: 660 },
+    content: { scrollWidth: 448, clientWidth: 448 },
+    glossary: { disabled: !qwen && !remembered.startsWith('whisper:') },
+    start: { left: 560, top: 570, right: 750, bottom: 606, disabled: false },
+  };
+}
+
 /** An app stand-in that behaves like a freshly installed Meetily. */
 function fakeApp(overrides = {}) {
   const state = {
@@ -49,6 +75,8 @@ function fakeApp(overrides = {}) {
     transcripts: appTranscripts(),
     exportButton: { disabled: false },
     menuItems: ['Word .docx', 'Markdown .md', 'Plain text .txt', 'Subtitles .srt'],
+    retranscribeButton: true,
+    dialog: dialogFor, // or a function that returns another dialog state
     meetingCreated: true,
     ...overrides,
   };
@@ -62,7 +90,21 @@ function fakeApp(overrides = {}) {
     async recordEvents() { return true; },
     async takeEvents() { return state.events.shift() ?? []; },
     async navigate(path) { navigated.push(path); },
-    async evaluate(script) {
+    async evaluate(script, args = []) {
+      if (script.includes('localStorage.setItem')) {
+        if (!state.retranscribeButton) return null;
+        assert.deepEqual(args.slice(0, 2), [RETRANSCRIBE_BUTTON, LAST_MODEL_KEY]);
+        app.remembered = args[2];
+        return true;
+      }
+      if (script.includes('[role="combobox"]')) {
+        assert.deepEqual(args, [GLOSSARY_BOX]);
+        return state.dialog(app.remembered);
+      }
+      if (script.includes("'Cancel'")) {
+        app.dialogClosed = true;
+        return true;
+      }
       if (script.includes('pointerdown')) return true;
       if (script.includes('menuitem')) return state.menuItems;
       if (script.includes('document.querySelector(selector)')) return state.exportButton;
@@ -163,7 +205,7 @@ test('a healthy app passes every check', async () => {
   const { app, report, shots } = await runWith();
   assert.deepEqual(failedNames(report), []);
   assert.ok(report.ok);
-  assert.deepEqual(shots, ['01-first-launch', '02-meeting-page', '03-export-formats']);
+  assert.deepEqual(shots, ['01-first-launch', '02-meeting-page', '03-export-formats', '04-retranscribe-dialog']);
 
   const started = app.calls.find((call) => call.command === 'start_import_audio_command');
   assert.deepEqual(started.payload, {
@@ -184,7 +226,7 @@ test('a healthy app passes every check', async () => {
     'the engine is started before its models are listed',
   );
   assert.match(report.toMarkdown(), /Parakeet parakeet-tdt-0\.6b-v3-int8 \(670 MB\) downloaded by the app/);
-  assert.deepEqual(app.navigated, ['/meeting-details?id=m-1']);
+  assert.deepEqual(app.navigated, ['/meeting-details?id=m-1', '/meeting-details?id=m-1']);
   assert.match(report.toMarkdown(), /stages: vad, transcribing/);
   assert.match(report.toMarkdown(), /Word for word: 0 of the \d+ script words were replaced, left out or added \(word error rate 0\.0 %\)/);
   assert.equal(report.tables[0].rows.length, 4);
@@ -392,6 +434,101 @@ test('a missing Export button is reported but does not fail the run', async () =
   const extra = report.checks.find((check) => check.name.startsWith('The meeting page shows'));
   assert.equal(extra.status, 'fail');
   assert.equal(extra.required, false);
+});
+
+const dialogChecks = (report) => report.checks.filter((check) => check.name.startsWith('The re-transcribe dialog'));
+
+test('the re-transcribe dialog is opened with the model under test, measured and closed again', async () => {
+  const { app, report } = await runWith();
+  assert.equal(app.remembered, 'parakeet:parakeet-tdt-0.6b-v3-int8');
+  assert.equal(app.dialogClosed, true);
+  const [fits, offers] = dialogChecks(report);
+  assert.equal(fits.status, 'pass');
+  assert.match(fits.detail, /dialog 450 x 600 px in a window of 1100 x 660 px, start button in view/);
+  assert.equal(offers.status, 'pass');
+  assert.match(offers.detail, /Parakeet: parakeet-tdt-0\.6b-v3-int8 \(670 MB\)" selected; glossary box switched off/);
+});
+
+test('with Qwen3-ASR the dialog has to offer the glossary box and the note about mixed meetings', async () => {
+  const { app, report } = await runWith({}, { engine: 'qwen' });
+  assert.equal(app.remembered, 'qwen-asr:qwen3-asr-1.7b-q8');
+  const [fits, offers] = dialogChecks(report);
+  assert.equal(fits.status, 'pass');
+  assert.equal(offers.status, 'pass');
+  assert.match(offers.detail, /Qwen3-ASR 1\.7B \(2\.3 GB\)" selected; glossary box ready for typing, note about mixed meetings shown/);
+
+  const withoutNote = await runWith(
+    { dialog: (remembered) => ({ ...dialogFor(remembered), text: 'Retranscribe Meeting Model Glossary' }) },
+    { engine: 'qwen' },
+  );
+  assert.match(dialogChecks(withoutNote.report)[1].detail, /no note about mixed meetings/);
+});
+
+test('a dialog that does not fit, or lacks the glossary box, is reported without failing the run', async () => {
+  const tooTall = await runWith({
+    dialog: (remembered) => ({
+      ...dialogFor(remembered),
+      dialog: { left: 325, top: -60, right: 775, bottom: 720 },
+      content: { scrollWidth: 518, clientWidth: 448 },
+      start: { left: 560, top: 680, right: 750, bottom: 716, disabled: false },
+    }),
+  });
+  assert.ok(tooTall.report.ok, 'dialog checks are extras');
+  const [fits] = dialogChecks(tooTall.report);
+  assert.equal(fits.status, 'fail');
+  assert.equal(fits.required, false);
+  assert.match(fits.detail, /780 px high, the window only 660 px; the content is 70 px wider than the dialog; the start button is outside the window/);
+
+  const bare = await runWith({ dialog: (remembered) => ({ ...dialogFor(remembered), glossary: null, choices: ['Standard'] }) });
+  const [, offers] = dialogChecks(bare.report);
+  assert.equal(offers.status, 'fail');
+  assert.match(offers.detail, /no Parakeet model is selected \(lists show: Standard\); no glossary box/);
+
+  const wrongState = await runWith({ dialog: (remembered) => ({ ...dialogFor(remembered), glossary: { disabled: false } }) });
+  assert.match(dialogChecks(wrongState.report)[1].detail, /the glossary box is not switched off/);
+});
+
+test('a re-transcribe button or dialog that never shows is reported without failing the run', async () => {
+  const noButton = await runWith({ retranscribeButton: false });
+  assert.ok(noButton.report.ok);
+  assert.deepEqual(dialogChecks(noButton.report).map((check) => [check.status, check.detail]), [
+    ['fail', 'the re-transcribe button was not found'],
+  ]);
+  assert.ok(noButton.shots.includes('04-retranscribe-dialog-problem'));
+
+  const noDialog = await runWith({ dialog: () => null });
+  assert.match(dialogChecks(noDialog.report)[0].detail, /the dialog did not open with a model list/);
+
+  const noPage = await runWith({ exportButton: null });
+  assert.deepEqual(dialogChecks(noPage.report), [], 'not tried when the meeting page did not show');
+});
+
+test('what the dialog check looks for is still in the app components', () => {
+  const source = (path) => readFileSync(new URL(`../../../frontend/src/${path}`, import.meta.url), 'utf8');
+  const attribute = (selector) => selector.match(/\[(.+)\]/)[1];
+  assert.ok(
+    source('components/MeetingDetails/TranscriptButtonGroup.tsx').includes(attribute(RETRANSCRIBE_BUTTON)),
+    'the title of the re-transcribe button changed; update RETRANSCRIBE_BUTTON',
+  );
+  assert.ok(
+    source('components/GlossaryField.tsx').includes(attribute(GLOSSARY_BOX)),
+    'the label of the glossary box changed; update GLOSSARY_BOX',
+  );
+  assert.ok(
+    source('lib/transcription-models.ts').includes(`'${LAST_MODEL_KEY}'`),
+    'the key of the last used model changed; update LAST_MODEL_KEY',
+  );
+  assert.ok(
+    source('lib/transcription-language.ts').includes(MIXED_MEETING_NOTE),
+    'the note about mixed meetings changed; update MIXED_MEETING_NOTE',
+  );
+  const dialog = source('components/MeetingDetails/RetranscribeDialog.tsx');
+  assert.ok(dialog.includes('Start Retranscription'), 'the start button of the dialog was renamed');
+  assert.ok(dialog.includes('<GlossaryField'), 'the dialog no longer has the glossary box');
+  for (const engine of Object.values(ENGINES)) {
+    const where = engine.provider === 'qwen-asr' ? 'lib/qwen-asr.ts' : 'hooks/useTranscriptionModels.ts';
+    assert.ok(source(where).includes(engine.label), `${engine.label} is no longer part of the model labels`);
+  }
 });
 
 test('the Export button selector matches the component', () => {

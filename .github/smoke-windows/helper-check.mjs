@@ -18,8 +18,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import {
-  NON_ENGLISH_AUDIO, NON_ENGLISH_FOLDER, firstAnswer, judgeAnswer, keywordsOfFirstSentences, parseWav,
-  transcribeRequestLine, wavToHelperAudio,
+  NON_ENGLISH_AUDIO, NON_ENGLISH_FOLDER, PROMPT_WITH_MARKER, describeLinks, firstAnswer, judgeAnswer,
+  judgeDiagnostics, keywordsOfFirstSentences, parseWav, transcribeRequestLine, wavToHelperAudio,
 } from './lib/helper-check.mjs';
 import { Report } from './lib/report.mjs';
 
@@ -121,7 +121,7 @@ async function runTrial(report, options, script) {
     const audioPath = join(trialDir, NON_ENGLISH_AUDIO);
     writeFileSync(audioPath, audio.samples);
     report.note(
-      `Trial folder: ${trialDir} (model files ${how.join(' and ')}); ` +
+      `Trial folder: ${trialDir} (model files ${describeLinks(how)}); ` +
         `${audio.seconds.toFixed(1)} s of the sample as ${NON_ENGLISH_AUDIO}.`,
     );
 
@@ -133,6 +133,7 @@ async function runTrial(report, options, script) {
         mmprojPath: join(trialDir, MMPROJ),
         audioPath,
         language: 'English',
+        context: PROMPT_WITH_MARKER,
       }),
       options.timeoutMs,
     );
@@ -144,6 +145,11 @@ async function runTrial(report, options, script) {
       : judgeAnswer(answer, keywordsOfFirstSentences(script, options.sentences));
     report.check('The helper loads the model from that folder and transcribes', verdict.ok, verdict.detail);
     if (answer?.text) report.table('What the helper heard', ['Text'], [[answer.text]]);
+    if (verdict.ok) {
+      // Only a helper that worked through the prompt can show that it keeps it to itself.
+      const quiet = judgeDiagnostics(result.log);
+      report.check('The helper keeps the glossary out of its diagnostic output', quiet.ok, quiet.detail);
+    }
     report.note(
       `The helper ran for ${((Date.now() - started) / 1000).toFixed(0)} s and ended with exit code ${result.exitCode ?? 'unknown'}.`,
     );

@@ -5,8 +5,12 @@ import { test } from 'node:test';
 import {
   NON_ENGLISH_AUDIO,
   NON_ENGLISH_FOLDER,
+  PROMPT_MARKER,
+  PROMPT_WITH_MARKER,
+  describeLinks,
   firstAnswer,
   judgeAnswer,
+  judgeDiagnostics,
   keywordsOfFirstSentences,
   parseWav,
   transcribeRequestLine,
@@ -120,7 +124,7 @@ test('judgeAnswer passes a transcript with most keywords and reports the speed',
   );
   assert.equal(verdict.ok, true);
   assert.match(verdict.detail, /6 of 6 keywords found/);
-  assert.match(verdict.detail, /10\.0 s of audio in 25\.0 s including loading the model, 2\.50 s of work per second of audio/);
+  assert.match(verdict.detail, /10\.0 s of audio in 25\.0 s, loading the model not counted, 2\.50 s of work per second of audio/);
 });
 
 test('judgeAnswer fails on an error, on silence and on the wrong words', () => {
@@ -135,4 +139,28 @@ test('judgeAnswer fails on an error, on silence and on the wrong words', () => {
   const wrong = judgeAnswer({ type: 'transcript', text: 'Good morning and nothing else.', error: null, audio_secs: 10, total_ms: 5000 }, expected);
   assert.equal(wrong.ok, false);
   assert.match(wrong.detail, /1 of 6 keywords found/);
+});
+
+test('judgeDiagnostics passes output without the glossary term and names the first line that repeats it', () => {
+  const quiet = judgeDiagnostics('load_hparams: projector: qwen3a\r\nencoding audio slice...\n📊 Transcribed 25.0s of audio in 22.6s\n');
+  assert.equal(quiet.ok, true);
+  assert.match(quiet.detail, /"Quillfeather", sent as a glossary term, is in none of the 4 lines/);
+
+  const leaking = judgeDiagnostics(`llama_context: n_ctx = 4096\nadd_text: <|im_start|>system\n${PROMPT_WITH_MARKER}<|im_end|>\nencoding audio slice...\n`);
+  assert.equal(leaking.ok, false);
+  assert.match(leaking.detail, /repeated in 1 of 5 lines, first: Names and terms that may be spoken: Quillfeather\.<\|im_end\|>/);
+});
+
+test('the marker is a glossary sentence as the app writes it, and is not a word of the sample', () => {
+  const context = readFileSync(new URL('../../../frontend/src-tauri/src/qwen_asr_engine/context.rs', import.meta.url), 'utf8');
+  assert.ok(context.includes('Names and terms that may be spoken: '), 'the glossary sentence of the app changed; update PROMPT_WITH_MARKER');
+  assert.ok(PROMPT_WITH_MARKER.startsWith('Names and terms that may be spoken: '));
+  const spoken = script.sentences.map((sentence) => sentence.text).join(' ').toLowerCase();
+  assert.ok(!spoken.includes(PROMPT_MARKER.toLowerCase()));
+});
+
+test('describeLinks says in a few words how the model files got into the trial folder', () => {
+  assert.equal(describeLinks(['linked', 'linked']), 'both linked');
+  assert.equal(describeLinks(['copied', 'copied']), 'both copied');
+  assert.equal(describeLinks(['linked', 'copied']), 'linked, copied');
 });

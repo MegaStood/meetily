@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import {
+  dialogLayoutProblems,
   evaluateTranscript,
   glossaryHits,
   hasKeyword,
@@ -167,4 +168,46 @@ test('glossaryHits handles a term that spans two rows, an empty term and no rows
   assert.deepEqual(glossaryHits(['', 'Acme'], []), { found: [], missing: ['', 'Acme'] });
   assert.deepEqual(glossaryHits(['陳大文'], [{ text: '由陳大文主持' }]).found, []);
   assert.deepEqual(glossaryHits(['陳大文'], [{ text: '由 陳大文 主持' }]).found, ['陳大文']);
+});
+
+test('dialogLayoutProblems accepts a dialog that sits inside the window', () => {
+  const fine = {
+    dialog: { left: 325, top: 30, right: 775, bottom: 630 },
+    viewport: { width: 1100, height: 660 },
+    content: { scrollWidth: 448, clientWidth: 448 },
+    start: { left: 560, top: 570, right: 750, bottom: 606 },
+  };
+  assert.deepEqual(dialogLayoutProblems(fine), []);
+  // One pixel of rounding is not a fault.
+  assert.deepEqual(
+    dialogLayoutProblems({ ...fine, dialog: { left: -0.5, top: -0.6, right: 1100.4, bottom: 660.8 }, content: { scrollWidth: 449, clientWidth: 448 } }),
+    [],
+  );
+});
+
+test('dialogLayoutProblems names a dialog that is too high or too wide, cut-off content and a lost start button', () => {
+  const viewport = { width: 1100, height: 660 };
+  assert.deepEqual(
+    dialogLayoutProblems({
+      dialog: { left: 325, top: -60, right: 775, bottom: 720 },
+      viewport,
+      content: { scrollWidth: 518, clientWidth: 448 },
+      start: { left: 560, top: 680, right: 750, bottom: 716 },
+    }),
+    [
+      'the dialog is 780 px high, the window only 660 px',
+      'the content is 70 px wider than the dialog',
+      'the start button is outside the window',
+    ],
+  );
+  assert.deepEqual(
+    dialogLayoutProblems({
+      dialog: { left: -50, top: 10, right: 450, bottom: 300 },
+      viewport: { width: 400, height: 660 },
+      content: { scrollWidth: 498, clientWidth: 498 },
+      start: null,
+    }),
+    ['the dialog is 500 px wide, the window only 400 px', 'the start button was not found'],
+  );
+  assert.deepEqual(dialogLayoutProblems({ dialog: null, viewport }), ['the dialog could not be measured']);
 });
