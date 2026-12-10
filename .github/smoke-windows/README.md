@@ -40,6 +40,10 @@ between the sentences. No real recording or transcript is involved.
 - A push whose message contains `[win-smoke]` (and not `[win-build]`) tests
   the newest successful build of that branch again, which takes a few minutes.
 
+The tags are looked for anywhere in the commit message, so do not mention a
+tag in the message of a commit that should not start that job. A new push to a
+branch also cancels a build of that branch that is still running.
+
 The job summary shows every check. The uploaded `smoke-windows-…` file holds
 the reports, the screenshots, the driver log, the app's own logs and the
 sample recording.
