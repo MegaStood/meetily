@@ -6,7 +6,9 @@ import { CdpError, PageSilent } from '../lib/cdp.mjs';
 import { Report } from '../lib/report.mjs';
 import {
   DEFAULT_OPTIONS,
+  ENGINES,
   EXPORT_BUTTON,
+  engineChoice,
   runImportScenario,
   splitterSetting,
   toRows,
@@ -69,11 +71,21 @@ function fakeApp(overrides = {}) {
       switch (command) {
         case 'check_first_launch':
           return state.firstLaunchAnswers.length > 1 ? state.firstLaunchAnswers.shift() : state.firstLaunchAnswers[0];
+        case 'parakeet_init':
+          state.parakeetReady = true;
+          return null;
+        case 'parakeet_get_available_models':
+          if (!state.parakeetReady) throw new CommandFailed(command, 'Parakeet engine not initialized');
+          return [
+            { name: 'parakeet-tdt-0.6b-v2-int8', status: 'Missing', size_mb: 661 },
+            { name: 'parakeet-tdt-0.6b-v3-int8', status: state.modelStatus, size_mb: 670 },
+          ];
         case 'whisper_get_available_models':
           return [
             { name: 'tiny', status: 'Missing', size_mb: 74 },
             { name: 'base', status: state.modelStatus, size_mb: 142 },
           ];
+        case 'parakeet_download_model':
         case 'whisper_download_model':
           if (state.downloadError) throw new CommandFailed(command, state.downloadError);
           state.modelStatus = 'Available';
@@ -147,21 +159,49 @@ test('a healthy app passes every check', async () => {
   assert.deepEqual(started.payload, {
     sourcePath: 'C:\\smoke\\sample.wav',
     title: DEFAULT_OPTIONS.title,
-    language: 'en',
-    model: 'base',
-    provider: 'whisper',
+    language: null,
+    model: 'parakeet-tdt-0.6b-v3-int8',
+    provider: 'parakeet',
     splitter: { mode: 'hybrid', hybrid: { target_span_ms: 20000 } },
   });
-  assert.deepEqual(app.calls.find((call) => call.command === 'whisper_download_model').payload, { modelName: 'base' });
+  assert.deepEqual(app.calls.find((call) => call.command === 'parakeet_download_model').payload, {
+    modelName: 'parakeet-tdt-0.6b-v3-int8',
+  });
+  assert.ok(
+    app.calls.findIndex((call) => call.command === 'parakeet_init') <
+      app.calls.findIndex((call) => call.command === 'parakeet_get_available_models'),
+    'the engine is started before its models are listed',
+  );
+  assert.match(report.toMarkdown(), /Parakeet parakeet-tdt-0\.6b-v3-int8 \(670 MB\) downloaded by the app/);
   assert.deepEqual(app.navigated, ['/meeting-details?id=m-1']);
   assert.match(report.toMarkdown(), /stages: vad, transcribing/);
   assert.equal(report.tables[0].rows.length, 4);
 });
 
+test('Whisper can be chosen instead, with the language of the recording', async () => {
+  const { app, report } = await runWith({}, { engine: 'whisper' });
+  assert.ok(report.ok);
+  const started = app.calls.find((call) => call.command === 'start_import_audio_command');
+  assert.equal(started.payload.provider, 'whisper');
+  assert.equal(started.payload.model, 'base');
+  assert.equal(started.payload.language, 'en');
+  assert.deepEqual(app.calls.find((call) => call.command === 'whisper_download_model').payload, { modelName: 'base' });
+  assert.equal(app.calls.some((call) => call.command.startsWith('parakeet_')), false);
+  assert.match(report.toMarkdown(), /Whisper base \(142 MB\) downloaded by the app/);
+});
+
+test('engineChoice names the engine and model, and refuses an unknown engine', () => {
+  assert.deepEqual(engineChoice({ engine: 'parakeet', model: null }), { engine: ENGINES.parakeet, model: 'parakeet-tdt-0.6b-v3-int8' });
+  assert.deepEqual(engineChoice({ engine: 'whisper', model: 'small' }), { engine: ENGINES.whisper, model: 'small' });
+  assert.equal(engineChoice(DEFAULT_OPTIONS).engine, ENGINES.parakeet);
+  assert.throws(() => engineChoice({ engine: 'qwen' }), /unknown speech engine "qwen" \(known: parakeet, whisper\)/);
+});
+
 test('a model that is already there is not downloaded again', async () => {
   const { app, report } = await runWith({ modelStatus: 'Available' });
   assert.ok(report.ok);
-  assert.equal(app.calls.some((call) => call.command === 'whisper_download_model'), false);
+  assert.equal(app.calls.some((call) => call.command.endsWith('_download_model')), false);
+  assert.match(report.toMarkdown(), /Parakeet parakeet-tdt-0\.6b-v3-int8 was already downloaded/);
 });
 
 test('an unknown model stops the run before the import', async () => {

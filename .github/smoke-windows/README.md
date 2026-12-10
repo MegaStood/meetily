@@ -19,7 +19,9 @@ keyboard. It runs in the workflow `.github/workflows/smoke-windows.yml`.
      machine-wide setting `HKLM\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments`
      for `meetily.exe` and removes it afterwards. Never do this on a real PC:
      the port lets any local program control the app's page;
-   - the app creates its database and downloads the Whisper `base` model itself;
+   - the app creates its database and downloads the speech model itself:
+     Parakeet (`parakeet-tdt-0.6b-v3-int8`, 670 MB), the app's default engine,
+     which runs on the processor;
    - a synthetic recording is imported with "Split at pauses" set to 20 s;
    - the transcript must have several rows, contain at least 70 % of the
      script's keywords, keep the spoken order, and have row times inside the
@@ -33,10 +35,18 @@ between the sentences. No real recording or transcript is involved.
 
 ## What it does not check
 
-- GPU transcription: GitHub's machines have no GPU, so Whisper runs on the CPU.
+- Whisper and anything on a graphics card. GitHub's machines have no graphics
+  card and no Vulkan driver, only the Vulkan loader. Measured there: when the
+  Vulkan build loads a Whisper model, the app prints `fatal runtime error: Rust
+  cannot catch foreign exceptions, aborting` and ends with code `0xc0000409`.
+  Read in the source of the bundled whisper.cpp (whisper-rs-sys 0.11.1), not
+  measured: it starts Vulkan whenever a model is loaded, also when it is told
+  to use the processor, and that start fails without a driver. So Whisper
+  needs a PC with a Vulkan-capable graphics driver; `--engine whisper` runs
+  the test with it.
 - Saving a memo file: the Export button opens a Windows "Save as" window that
   the test does not operate.
-- Recording from a microphone, Parakeet, summaries, other languages than English.
+- Recording from a microphone, summaries, other languages than English.
 - How the app looks beyond the saved screenshots.
 
 ## How to run it

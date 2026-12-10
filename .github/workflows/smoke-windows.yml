@@ -113,10 +113,14 @@ jobs:
         if: ${{ !cancelled() && steps.install.outputs.app_exe != '' && steps.sample.outcome == 'success' }}
         shell: pwsh
         run: |
+          # Parakeet runs on the processor. Whisper cannot be used here: this
+          # machine has no Vulkan driver, and the Vulkan build of the app ends
+          # when it loads a Whisper model without one.
           node .github/smoke-windows/import-smoke.mjs `
             --app-exe "${{ steps.install.outputs.app_exe }}" `
             --sample $env:SMOKE_SAMPLE `
-            --out $env:SMOKE_OUT
+            --out $env:SMOKE_OUT `
+            --engine parakeet
 
       - name: Describe the graphics of the test machine
         # The installers are built for graphics cards (Vulkan) and this machine

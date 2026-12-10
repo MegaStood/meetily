@@ -5,7 +5,8 @@
 // and screenshots.
 //
 // Usage: node import-smoke.mjs --app-exe <meetily.exe> --sample <wav>
-//          --out <folder> [--script <json>] [--model base] [--span-secs 20]
+//          --out <folder> [--script <json>] [--engine parakeet|whisper]
+//          [--model <name>] [--span-secs 20]
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, win32 as winPath } from 'node:path';
@@ -17,7 +18,7 @@ import { CdpSession, listTargets, pickPageTarget } from './lib/cdp.mjs';
 import { validateScript } from './lib/checks.mjs';
 import { describeAppState } from './lib/diagnostics.mjs';
 import { Report } from './lib/report.mjs';
-import { DEFAULT_OPTIONS, runImportScenario } from './lib/scenario.mjs';
+import { DEFAULT_OPTIONS, engineChoice, runImportScenario } from './lib/scenario.mjs';
 import { TauriApp, waitFor } from './lib/tauri-app.mjs';
 import { endAppProcesses, webviewCommandLines } from './lib/windows.mjs';
 
@@ -30,7 +31,8 @@ function readOptions() {
       sample: { type: 'string' },
       out: { type: 'string' },
       script: { type: 'string', default: join(here, 'sample-script.json') },
-      model: { type: 'string', default: DEFAULT_OPTIONS.model },
+      engine: { type: 'string', default: DEFAULT_OPTIONS.engine },
+      model: { type: 'string' },
       'span-secs': { type: 'string', default: String(DEFAULT_OPTIONS.spanSecs) },
       'debug-port': { type: 'string', default: '9333' },
     },
@@ -46,7 +48,8 @@ function readOptions() {
     scenario: {
       ...DEFAULT_OPTIONS,
       samplePath: resolve(values.sample),
-      model: values.model,
+      engine: values.engine,
+      model: values.model ?? null,
       spanSecs: Number(values['span-secs']),
     },
   };
@@ -59,6 +62,7 @@ async function main() {
   const report = new Report('Import with audio splitting in the installed app');
   const scriptProblems = validateScript(script);
   if (scriptProblems.length) throw new Error(`sample script: ${scriptProblems.join('; ')}`);
+  const { engine, model } = engineChoice(options.scenario);
 
   let process_ = null;
   let session = null;
@@ -110,7 +114,7 @@ async function main() {
   }
 
   report.note(
-    `Speech model: Whisper ${options.scenario.model}; pieces of at most ${options.scenario.spanSecs} s; ` +
+    `Speech model: ${engine.label} ${model}; pieces of at most ${options.scenario.spanSecs} s; ` +
       'the recording is synthetic speech made on the test machine.',
   );
   writeFileSync(join(options.outDir, 'import-report.json'), `${JSON.stringify(report, null, 2)}\n`);

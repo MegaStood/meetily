@@ -29,24 +29,63 @@ function statusOf(model) {
   return typeof model?.status === 'string' ? model.status : JSON.stringify(model?.status ?? 'unknown');
 }
 
-/** Makes sure the Whisper model is on disk, downloading it when needed. */
-export async function ensureWhisperModel(app, report, options, now = Date.now) {
+/**
+ * The speech engines an import can use, with the app commands for their
+ * models. Parakeet is the app's default engine and runs on the processor.
+ * Whisper in a Vulkan build needs a graphics card with a Vulkan driver: on a
+ * machine without one the app ends as soon as Whisper starts.
+ */
+export const ENGINES = Object.freeze({
+  parakeet: Object.freeze({
+    label: 'Parakeet',
+    provider: 'parakeet',
+    defaultModel: 'parakeet-tdt-0.6b-v3-int8',
+    init: 'parakeet_init',
+    list: 'parakeet_get_available_models',
+    download: 'parakeet_download_model',
+    sendsLanguage: false, // the import dialog hides the language choice for it
+  }),
+  whisper: Object.freeze({
+    label: 'Whisper',
+    provider: 'whisper',
+    defaultModel: 'base',
+    init: null,
+    list: 'whisper_get_available_models',
+    download: 'whisper_download_model',
+    sendsLanguage: true,
+  }),
+});
+
+/** The engine and model named by the options; throws for an unknown engine. */
+export function engineChoice(options) {
+  const engine = ENGINES[options.engine];
+  if (!engine) {
+    throw new Error(`unknown speech engine "${options.engine}" (known: ${Object.keys(ENGINES).join(', ')})`);
+  }
+  return { engine, model: options.model || engine.defaultModel };
+}
+
+/** Makes sure the speech model is on disk, downloading it when needed. */
+export async function ensureModel(app, report, options, now = Date.now) {
   const name = 'The speech model is available';
-  const listed = (await app.invoke('whisper_get_available_models')).find((model) => model.name === options.model);
+  const { engine, model } = engineChoice(options);
+  if (engine.init) await app.invoke(engine.init);
+  const find = async () => (await app.invoke(engine.list)).find((candidate) => candidate.name === model);
+  const listed = await find();
   if (!listed) {
-    return report.fail(name, `the app does not list a Whisper model called "${options.model}"`);
+    return report.fail(name, `the app does not list a ${engine.label} model called "${model}"`);
   }
   if (statusOf(listed) === 'Available') {
-    return report.pass(name, `Whisper ${options.model} was already downloaded`);
+    return report.pass(name, `${engine.label} ${model} was already downloaded`);
   }
   const started = now();
-  await app.invoke('whisper_download_model', { modelName: options.model }, { timeoutMs: options.downloadTimeoutMs });
-  const after = (await app.invoke('whisper_get_available_models')).find((model) => model.name === options.model);
+  await app.invoke(engine.download, { modelName: model }, { timeoutMs: options.downloadTimeoutMs });
+  const after = await find();
   const seconds = ((now() - started) / 1000).toFixed(0);
   return report.check(
     name,
     statusOf(after) === 'Available',
-    `Whisper ${options.model} (${listed.size_mb} MB) downloaded by the app in ${seconds} s, status ${statusOf(after)}`,
+    `${engine.label} ${model} (${listed.size_mb} MB) downloaded by the app in ${seconds} s, status ${statusOf(after)}`,
   );
 }
 
@@ -106,12 +145,13 @@ export async function importAndCheck(app, report, script, options, timing = {}) 
 
   const now = timing.now ?? Date.now;
   const started = now();
+  const { engine, model } = engineChoice(options);
   await app.invoke('start_import_audio_command', {
     sourcePath: options.samplePath,
     title: options.title,
-    language: script.language ?? null,
-    model: options.model,
-    provider: 'whisper',
+    language: engine.sendsLanguage ? (script.language ?? null) : null,
+    model,
+    provider: engine.provider,
     splitter: splitterSetting(options.spanSecs),
   });
 
@@ -224,7 +264,7 @@ export async function runImportScenario({ app, report, script, options, artifact
   });
   report.pass('The app creates its database on first launch', 'check_first_launch turned false');
 
-  if (!(await ensureWhisperModel(app, report, options, timing.now))) return;
+  if (!(await ensureModel(app, report, options, timing.now))) return;
 
   const imported = await importAndCheck(app, report, script, options, timing);
   if (!imported) return;
@@ -233,7 +273,8 @@ export async function runImportScenario({ app, report, script, options, artifact
 }
 
 export const DEFAULT_OPTIONS = Object.freeze({
-  model: 'base',
+  engine: 'parakeet',
+  model: null, // the engine's default model
   spanSecs: 20,
   title: 'Smoke test meeting',
   minRows: 2,
