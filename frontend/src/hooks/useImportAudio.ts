@@ -54,7 +54,8 @@ export interface UseImportAudioReturn {
     model?: string | null,
     provider?: string | null,
     splitter?: SplitterConfig | null,
-    glossary?: string | null
+    glossary?: string | null,
+    speakerLabels?: boolean
   ) => Promise<void>;
   cancelImport: () => Promise<void>;
   reset: () => void;
@@ -213,7 +214,8 @@ export function useImportAudio({
       model?: string | null,
       provider?: string | null,
       splitter?: SplitterConfig | null,
-      glossary?: string | null
+      glossary?: string | null,
+      speakerLabels?: boolean
     ) => {
       isCancelledRef.current = false;
       setStatus('processing');
@@ -241,6 +243,8 @@ export function useImportAudio({
           splitter: splitter || null,
           // names and terms for the speech engine; null sends no hint
           glossary: glossary || null,
+          // find who spoke when and label the rows "Speaker 1", "Speaker 2", ...
+          speakerLabels: speakerLabels === true,
         });
       } catch (err: any) {
         setStatus('error');

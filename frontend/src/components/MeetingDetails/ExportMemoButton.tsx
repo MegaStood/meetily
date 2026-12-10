@@ -41,12 +41,12 @@ export function ExportMemoButton({ meetingId, disabled }: ExportMemoButtonProps)
         <Button
           variant="outline"
           size="sm"
-          className="px-2 @[22rem]:px-3"
+          className="px-2 @[32rem]:px-3"
           disabled={disabled || saving}
           title={disabled ? 'No transcript available' : 'Save the transcript as a memo file'}
         >
           {saving ? <Loader2 className="animate-spin" /> : <FileDown />}
-          <span className="hidden @[22rem]:inline">Export</span>
+          <span className="hidden @[32rem]:inline">Export</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">

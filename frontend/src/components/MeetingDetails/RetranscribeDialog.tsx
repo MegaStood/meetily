@@ -26,6 +26,8 @@ import { AudioSplitterOptions } from '../AudioSplitterOptions';
 import { TranscriptionDialogBody } from '../TranscriptionDialogBody';
 import { TranscriptionLanguageField } from '../TranscriptionLanguageField';
 import { GlossaryField } from '../GlossaryField';
+import { SpeakerLabelsField } from '../SpeakerLabelsField';
+import { readSpeakerLabels, writeSpeakerLabels } from '@/lib/speakers';
 import { QwenAsrModelCard } from '../QwenAsrModelCard';
 import { languageToSend } from '@/lib/transcription-language';
 import { glossaryToSend, readGlossary, writeGlossary } from '@/lib/glossary';
@@ -79,6 +81,7 @@ export function RetranscribeDialog({
   const [selectedLang, setSelectedLang] = useState(selectedLanguage || 'auto');
   const [splitterChoice, setSplitterChoice] = useState<SplitterChoice>(DEFAULT_SPLITTER_CHOICE);
   const [glossary, setGlossary] = useState('');
+  const [speakerLabels, setSpeakerLabels] = useState(false);
 
   // Use centralized model fetching hook
   const {
@@ -129,6 +132,7 @@ export function RetranscribeDialog({
       setSelectedLang(selectedLanguage || 'auto');
       setSplitterChoice(readSplitterChoice());
       setGlossary(readGlossary());
+      setSpeakerLabels(readSpeakerLabels());
 
       // Fetch available models using centralized hook
       fetchModels();
@@ -225,6 +229,7 @@ export function RetranscribeDialog({
 
     writeSplitterChoice(splitterChoice);
     writeGlossary(glossary);
+    writeSpeakerLabels(speakerLabels);
     writeLastModelKey(selectedModelKey);
 
     try {
@@ -245,6 +250,8 @@ export function RetranscribeDialog({
         splitter: toSplitterConfig(splitterChoice),
         // names and terms for the speech engine; null sends no hint
         glossary: glossaryToSend(glossary, selectedModelDetails?.provider),
+        // find who spoke when and label the rows "Speaker 1", "Speaker 2", ...
+        speakerLabels,
       });
     } catch (err: any) {
       setIsProcessing(false);
@@ -370,6 +377,15 @@ export function RetranscribeDialog({
               onChange={setGlossary}
               provider={selectedModelDetails?.provider}
             />
+          )}
+
+          {/* Who spoke when */}
+          {!isProcessing && !error && (
+            <SpeakerLabelsField
+                checked={speakerLabels}
+                onChange={setSpeakerLabels}
+                standardSplitting={splitterChoice.mode === 'original'}
+              />
           )}
 
           {/* How the audio is cut into pieces for the model */}

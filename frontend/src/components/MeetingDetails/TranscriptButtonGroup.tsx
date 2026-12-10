@@ -3,10 +3,11 @@
 import { useState, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import { ButtonGroup } from '@/components/ui/button-group';
-import { Copy, FolderOpen, RefreshCw } from 'lucide-react';
+import { Copy, FolderOpen, RefreshCw, Users } from 'lucide-react';
 import Analytics from '@/lib/analytics';
 import { RetranscribeDialog } from './RetranscribeDialog';
 import { ExportMemoButton } from './ExportMemoButton';
+import { SpeakersDialog } from './SpeakersDialog';
 import { useConfig } from '@/contexts/ConfigContext';
 
 
@@ -30,6 +31,7 @@ export function TranscriptButtonGroup({
 }: TranscriptButtonGroupProps) {
   const { betaFeatures } = useConfig();
   const [showRetranscribeDialog, setShowRetranscribeDialog] = useState(false);
+  const [showSpeakersDialog, setShowSpeakersDialog] = useState(false);
 
   const handleRetranscribeComplete = useCallback(async () => {
     // Refetch transcripts to show the updated data
@@ -44,7 +46,7 @@ export function TranscriptButtonGroup({
         <Button
           variant="outline"
           size="sm"
-          className="px-2 @[22rem]:px-3"
+          className="px-2 @[32rem]:px-3"
           onClick={() => {
             Analytics.trackButtonClick('copy_transcript', 'meeting_details');
             onCopyTranscript();
@@ -53,25 +55,44 @@ export function TranscriptButtonGroup({
           title={transcriptCount === 0 ? 'No transcript available' : 'Copy Transcript'}
         >
           <Copy />
-          <span className="hidden @[22rem]:inline">Copy</span>
+          <span className="hidden @[32rem]:inline">Copy</span>
         </Button>
 
         {meetingId && (
           <ExportMemoButton meetingId={meetingId} disabled={transcriptCount === 0} />
         )}
 
+        {meetingId && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="px-2 @[40rem]:px-3"
+            onClick={() => {
+              Analytics.trackButtonClick('speakers', 'meeting_details');
+              setShowSpeakersDialog(true);
+            }}
+            disabled={transcriptCount === 0}
+            title="Name the speakers"
+          >
+            <Users />
+            {/* Five labelled buttons overflow a narrow panel, so labels appear in steps:
+                Enhance from 22rem, Copy/Export/Recording from 32rem, Speakers from 40rem. */}
+            <span className="hidden @[40rem]:inline">Speakers</span>
+          </Button>
+        )}
+
         <Button
           size="sm"
           variant="outline"
-          className="px-2 @[22rem]:px-4"
+          className="px-2 @[32rem]:px-4"
           onClick={() => {
             Analytics.trackButtonClick('open_recording_folder', 'meeting_details');
             onOpenMeetingFolder();
           }}
           title="Open Recording Folder"
         >
-          <FolderOpen className="@[22rem]:mr-2" size={18} />
-          <span className="hidden @[22rem]:inline">Recording</span>
+          <FolderOpen className="@[32rem]:mr-2" size={18} />
+          <span className="hidden @[32rem]:inline">Recording</span>
         </Button>
 
         {betaFeatures.importAndRetranscribe && meetingId && meetingFolderPath && (
@@ -90,6 +111,15 @@ export function TranscriptButtonGroup({
           </Button>
         )}
       </ButtonGroup>
+
+      {meetingId && (
+        <SpeakersDialog
+          open={showSpeakersDialog}
+          onOpenChange={setShowSpeakersDialog}
+          meetingId={meetingId}
+          onRenamed={handleRetranscribeComplete}
+        />
+      )}
 
       {betaFeatures.importAndRetranscribe && meetingId && meetingFolderPath && (
         <RetranscribeDialog

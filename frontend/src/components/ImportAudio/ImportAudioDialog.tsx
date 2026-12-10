@@ -39,6 +39,8 @@ import { AudioSplitterOptions } from '../AudioSplitterOptions';
 import { TranscriptionDialogBody } from '../TranscriptionDialogBody';
 import { TranscriptionLanguageField } from '../TranscriptionLanguageField';
 import { GlossaryField } from '../GlossaryField';
+import { SpeakerLabelsField } from '../SpeakerLabelsField';
+import { readSpeakerLabels, writeSpeakerLabels } from '@/lib/speakers';
 import { QwenAsrModelCard } from '../QwenAsrModelCard';
 import { languageToSend } from '@/lib/transcription-language';
 import { glossaryToSend, readGlossary, writeGlossary } from '@/lib/glossary';
@@ -93,6 +95,7 @@ export function ImportAudioDialog({
   const [titleModifiedByUser, setTitleModifiedByUser] = useState(false);
   const [splitterChoice, setSplitterChoice] = useState<SplitterChoice>(DEFAULT_SPLITTER_CHOICE);
   const [glossary, setGlossary] = useState('');
+  const [speakerLabels, setSpeakerLabels] = useState(false);
 
   // Always start as false — represents "dialog has not yet been opened".
   // Do NOT initialize from the `open` prop: if the component mounts with open=true
@@ -156,6 +159,7 @@ export function ImportAudioDialog({
       setShowAdvanced(false);
       setSplitterChoice(readSplitterChoice());
       setGlossary(readGlossary());
+      setSpeakerLabels(readSpeakerLabels());
 
       // Validate preselected file if provided
       if (preselectedFile) {
@@ -211,6 +215,7 @@ export function ImportAudioDialog({
 
     writeSplitterChoice(splitterChoice);
     writeGlossary(glossary);
+    writeSpeakerLabels(speakerLabels);
     writeLastModelKey(selectedModelKey);
     await startImport(
       fileInfo.path,
@@ -219,7 +224,8 @@ export function ImportAudioDialog({
       selectedModel?.name || null,
       selectedModel?.provider || null,
       toSplitterConfig(splitterChoice),
-      glossaryToSend(glossary, selectedModel?.provider)
+      glossaryToSend(glossary, selectedModel?.provider),
+      speakerLabels
     );
   };
 
@@ -418,6 +424,13 @@ export function ImportAudioDialog({
                         onChange={setGlossary}
                         provider={selectedModel?.provider}
                       />
+
+                      {/* Who spoke when */}
+                      <SpeakerLabelsField
+                checked={speakerLabels}
+                onChange={setSpeakerLabels}
+                standardSplitting={splitterChoice.mode === 'original'}
+              />
 
                       {/* How the audio is cut into pieces for the model */}
                       <AudioSplitterOptions
