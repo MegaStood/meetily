@@ -28,6 +28,13 @@ import { TranscriptionLanguageField } from '../TranscriptionLanguageField';
 import { GlossaryField } from '../GlossaryField';
 import { SpeakerLabelsField } from '../SpeakerLabelsField';
 import { readSpeakerLabels, writeSpeakerLabels } from '@/lib/speakers';
+import {
+  effectiveSpeakerEngine,
+  readSpeakerEngine,
+  writeSpeakerEngine,
+  type SpeakerEngine,
+} from '@/lib/speaker-engines';
+import { useSpeakerEngines } from '@/hooks/useSpeakerEngines';
 import { QwenAsrModelCard } from '../QwenAsrModelCard';
 import { languageToSend } from '@/lib/transcription-language';
 import { glossaryToSend, readGlossary, writeGlossary } from '@/lib/glossary';
@@ -62,6 +69,12 @@ interface RetranscriptionResult {
   language: string | null;
 }
 
+interface RetranscriptionWarning {
+  meeting_id: string;
+  warning: string;
+  details?: string | null;
+}
+
 interface RetranscriptionError {
   meeting_id: string;
   error: string;
@@ -82,6 +95,9 @@ export function RetranscribeDialog({
   const [splitterChoice, setSplitterChoice] = useState<SplitterChoice>(DEFAULT_SPLITTER_CHOICE);
   const [glossary, setGlossary] = useState('');
   const [speakerLabels, setSpeakerLabels] = useState(false);
+  const [rememberedEngine, setRememberedEngine] = useState<SpeakerEngine>('fast');
+  const speakerEngines = useSpeakerEngines();
+  const speakerEngine = effectiveSpeakerEngine(rememberedEngine, speakerEngines);
 
   // Use centralized model fetching hook
   const {
@@ -133,6 +149,7 @@ export function RetranscribeDialog({
       setSplitterChoice(readSplitterChoice());
       setGlossary(readGlossary());
       setSpeakerLabels(readSpeakerLabels());
+      setRememberedEngine(readSpeakerEngine());
 
       // Fetch available models using centralized hook
       fetchModels();
@@ -207,6 +224,25 @@ export function RetranscribeDialog({
         return;
       }
       unlisteners.push(unlistenError);
+
+      // Warning event: the job goes on (for example speaker labels made with
+      // Fast because Accurate could not run)
+      const unlistenWarning = await listen<RetranscriptionWarning>(
+        'retranscription-warning',
+        (event) => {
+          if (event.payload.meeting_id === meetingId) {
+            toast.warning(event.payload.warning, {
+              description: event.payload.details ?? undefined,
+            });
+          }
+        }
+      );
+      if (cleanedUpRef.current) {
+        unlistenWarning();
+        unlisteners.forEach(u => u());
+        return;
+      }
+      unlisteners.push(unlistenWarning);
     };
 
     setupListeners();
@@ -230,6 +266,7 @@ export function RetranscribeDialog({
     writeSplitterChoice(splitterChoice);
     writeGlossary(glossary);
     writeSpeakerLabels(speakerLabels);
+    writeSpeakerEngine(speakerEngine);
     writeLastModelKey(selectedModelKey);
 
     try {
@@ -252,6 +289,8 @@ export function RetranscribeDialog({
         glossary: glossaryToSend(glossary, selectedModelDetails?.provider),
         // find who spoke when and label the rows "Speaker 1", "Speaker 2", ...
         speakerLabels,
+        // Fast (any computer) or Accurate (Nvidia graphics card; falls back to Fast)
+        speakerEngine: speakerLabels ? speakerEngine : null,
       });
     } catch (err: any) {
       setIsProcessing(false);
@@ -382,10 +421,13 @@ export function RetranscribeDialog({
           {/* Who spoke when */}
           {!isProcessing && !error && (
             <SpeakerLabelsField
-                checked={speakerLabels}
-                onChange={setSpeakerLabels}
-                standardSplitting={splitterChoice.mode === 'original'}
-              />
+              checked={speakerLabels}
+              onChange={setSpeakerLabels}
+              standardSplitting={splitterChoice.mode === 'original'}
+              engine={speakerEngine}
+              onEngineChange={setRememberedEngine}
+              engines={speakerEngines}
+            />
           )}
 
           {/* How the audio is cut into pieces for the model */}

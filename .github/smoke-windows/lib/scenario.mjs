@@ -139,7 +139,10 @@ export async function ensureModel(app, report, options, now = Date.now) {
 }
 
 /** The arguments of the app's import command for one recording. */
-export function importArguments({ engine, model }, { samplePath, title, language, splitter, glossary, speakerLabels }) {
+export function importArguments(
+  { engine, model },
+  { samplePath, title, language, splitter, glossary, speakerLabels, speakerEngine },
+) {
   const args = {
     sourcePath: samplePath,
     title,
@@ -150,7 +153,10 @@ export function importArguments({ engine, model }, { samplePath, title, language
     glossary: engine.takesGlossary ? (glossary ?? null) : null,
   };
   // Sent only when asked for, like the dialogs' "Label speakers" switch.
-  if (speakerLabels) args.speakerLabels = true;
+  if (speakerLabels) {
+    args.speakerLabels = true;
+    if (speakerEngine) args.speakerEngine = speakerEngine;
+  }
   return args;
 }
 
@@ -479,6 +485,16 @@ export async function checkSpeakerLabels(app, report, artifacts, options, timing
   const title = `${options.title}, speakers`;
   const now = timing.now ?? Date.now;
   try {
+    // Which engines does this machine offer? GitHub's machines have no Nvidia
+    // card, so Accurate must be greyed out here, and asking for it anyway
+    // must fall back to Fast with a warning: that is what this import does.
+    const engines = await app.invoke('get_speaker_engines_command');
+    report.check(
+      'Accurate speaker labels are offered only with an Nvidia card',
+      engines && engines.accurateAvailable === (engines.gpu?.state === 'ready'),
+      `accurate ${engines?.accurateAvailable ? 'available' : 'greyed out'}: "${engines?.accurateNote}" (graphics card: ${JSON.stringify(engines?.gpu)})`,
+    );
+    const speakerEngine = 'accurate';
     const started = now();
     await app.invoke(
       'start_import_audio_command',
@@ -488,6 +504,7 @@ export async function checkSpeakerLabels(app, report, artifacts, options, timing
         language: script.language,
         splitter: splitterSetting(options.spanSecs),
         speakerLabels: true,
+        speakerEngine,
       }),
     );
     const outcome = await waitForImport(app, { ...options, title }, timing);
@@ -504,6 +521,18 @@ export async function checkSpeakerLabels(app, report, artifacts, options, timing
         : `${rows.length} rows, speakers ${labels.join(', ')}; import done in ${seconds.toFixed(0)} s` +
             (outcome.stages.length ? `; stages: ${outcome.stages.join(', ')}` : ''),
     );
+    if (!engines?.accurateAvailable) {
+      const fellBack = outcome.warnings.some((warning) => warning.startsWith('Fast speaker labels were used'));
+      report.check(
+        'Accurate without an Nvidia card falls back to Fast and says so',
+        fellBack,
+        fellBack
+          ? outcome.warnings.find((warning) => warning.startsWith('Fast speaker labels were used'))
+          : `no fallback warning; warnings: ${outcome.warnings.join(' / ') || 'none'}`,
+      );
+    } else {
+      report.note(`This machine has a ready Nvidia card: Accurate ran on ${engines.gpu?.name}.`);
+    }
     const agreement = speakerAgreement(script, rows);
     report.check(
       told,

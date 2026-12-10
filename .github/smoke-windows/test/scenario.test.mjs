@@ -156,6 +156,8 @@ function fakeApp(overrides = {}) {
           const transcripts = state.transcriptsOf?.(title) ?? state.transcripts;
           return { transcripts, total_count: transcripts.length, has_more: false };
         }
+        case 'get_speaker_engines_command':
+          return state.speakerEngines ?? { accurateAvailable: false, accurateNote: 'Needs an Nvidia RTX graphics card', gpu: { state: 'noCard' } };
         case 'builtin_ai_get_recommended_model':
           return 'gemma3:1b';
         case 'complete_onboarding':
@@ -558,12 +560,20 @@ function conversationRows(labelOf = (voice) => `Speaker ${voice === 1 ? 1 : 2}`)
   }));
 }
 
+const fallbackWarning = { name: 'import-warning', payload: { warning: 'Fast speaker labels were used', details: 'Accurate needs an Nvidia RTX graphics card (no Nvidia graphics card found), so Fast was used.' } };
+/** Events of the main import, then of the speaker import (which warns `speakerEvents`). */
+const eventsWith = (...speakerEvents) => [
+  [{ name: 'import-progress', payload: { stage: 'vad' } }],
+  [{ name: 'import-progress', payload: { stage: 'transcribing' } }],
+  [],
+  speakerEvents,
+];
 const speakerTrial = { samplePath: 'C:\\smoke\\two-voices.wav', script: speakersScript };
 const speakerCheck = (report, name = 'Speaker labels are made for every row') => report.checks.find((entry) => entry.name === name);
 
 test('the speaker trial imports the conversation with labels on and checks both voices', async () => {
   const { app, report, shots } = await runWith(
-    { transcriptsOf: (title) => (title.endsWith(', speakers') ? conversationRows() : null) },
+    { events: eventsWith(fallbackWarning), transcriptsOf: (title) => (title.endsWith(', speakers') ? conversationRows() : null) },
     { speakerTrial },
   );
   assert.deepEqual(failedNames(report), []);
@@ -571,6 +581,12 @@ test('the speaker trial imports the conversation with labels on and checks both 
   assert.equal(imports.length, 2);
   assert.equal(imports[0].speakerLabels, undefined, 'the main import leaves speaker labels off');
   assert.equal(imports[1].speakerLabels, true);
+  assert.equal(imports[1].speakerEngine, 'accurate', 'asks for Accurate to try the fallback');
+  assert.equal(speakerCheck(report, 'Accurate speaker labels are offered only with an Nvidia card').status, 'pass');
+  assert.match(speakerCheck(report, 'Accurate speaker labels are offered only with an Nvidia card').detail, /greyed out: "Needs an Nvidia RTX graphics card"/);
+  const fallback = speakerCheck(report, 'Accurate without an Nvidia card falls back to Fast and says so');
+  assert.equal(fallback.status, 'pass');
+  assert.match(fallback.detail, /^Fast speaker labels were used: Accurate needs/);
   assert.equal(imports[1].sourcePath, 'C:\\smoke\\two-voices.wav');
   assert.equal(imports[1].title, `${DEFAULT_OPTIONS.title}, speakers`);
   assert.deepEqual(imports[1].splitter, splitterSetting(DEFAULT_OPTIONS.spanSecs));
@@ -589,24 +605,19 @@ test('the speaker trial imports the conversation with labels on and checks both 
 test('rows without speakers fail the run and show the app\'s warning', async () => {
   const { report } = await runWith(
     {
-      events: [
-        [{ name: 'import-progress', payload: { stage: 'vad' } }],
-        [{ name: 'import-progress', payload: { stage: 'transcribing' } }],
-        [],
-        [{ name: 'import-warning', payload: { warning: 'Speakers could not be labelled', details: 'model file missing' } }],
-      ],
+      events: eventsWith(fallbackWarning, { name: 'import-warning', payload: { warning: 'Speakers could not be labelled', details: 'model file missing' } }),
       transcriptsOf: (title) => (title.endsWith(', speakers') ? conversationRows(() => undefined) : null),
     },
     { speakerTrial },
   );
   assert.equal(report.ok, false);
   assert.deepEqual(failedNames(report), ['Speaker labels are made for every row', 'The two voices get different speaker labels']);
-  assert.match(speakerCheck(report).detail, /6 of 6 rows have no speaker; the app warned: Speakers could not be labelled: model file missing/);
+  assert.match(speakerCheck(report).detail, /6 of 6 rows have no speaker; the app warned: Fast speaker labels were used: .* \/ Speakers could not be labelled: model file missing/);
 });
 
 test('two voices under one label only fail the extra check', async () => {
   const { report } = await runWith(
-    { transcriptsOf: (title) => (title.endsWith(', speakers') ? conversationRows(() => 'Speaker 1') : null) },
+    { events: eventsWith(fallbackWarning), transcriptsOf: (title) => (title.endsWith(', speakers') ? conversationRows(() => 'Speaker 1') : null) },
     { speakerTrial },
   );
   assert.ok(report.ok);
@@ -628,4 +639,23 @@ test('the speaker script is a usable conversation of two voices', () => {
   const turns = voices.filter((voice, index) => index === 0 || voices[index - 1] !== voice).length;
   assert.ok(turns >= 4, 'the voices take turns more than once');
   assert.equal(speakersScript.speakers, 2);
+});
+
+test('a missing fallback warning fails the run; a ready card skips that check', async () => {
+  const silent = await runWith(
+    { transcriptsOf: (title) => (title.endsWith(', speakers') ? conversationRows() : null) },
+    { speakerTrial },
+  );
+  assert.deepEqual(failedNames(silent.report), ['Accurate without an Nvidia card falls back to Fast and says so']);
+  assert.match(speakerCheck(silent.report, 'Accurate without an Nvidia card falls back to Fast and says so').detail, /no fallback warning; warnings: none/);
+
+  const rtx = await runWith(
+    {
+      speakerEngines: { accurateAvailable: true, accurateNote: 'Uses your RTX 5080', gpu: { state: 'ready', name: 'RTX 5080' } },
+      transcriptsOf: (title) => (title.endsWith(', speakers') ? conversationRows() : null),
+    },
+    { speakerTrial },
+  );
+  assert.deepEqual(failedNames(rtx.report), []);
+  assert.ok(rtx.report.notes.some((note) => note.includes('Accurate ran on RTX 5080')));
 });

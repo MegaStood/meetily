@@ -41,6 +41,13 @@ import { TranscriptionLanguageField } from '../TranscriptionLanguageField';
 import { GlossaryField } from '../GlossaryField';
 import { SpeakerLabelsField } from '../SpeakerLabelsField';
 import { readSpeakerLabels, writeSpeakerLabels } from '@/lib/speakers';
+import {
+  effectiveSpeakerEngine,
+  readSpeakerEngine,
+  writeSpeakerEngine,
+  type SpeakerEngine,
+} from '@/lib/speaker-engines';
+import { useSpeakerEngines } from '@/hooks/useSpeakerEngines';
 import { QwenAsrModelCard } from '../QwenAsrModelCard';
 import { languageToSend } from '@/lib/transcription-language';
 import { glossaryToSend, readGlossary, writeGlossary } from '@/lib/glossary';
@@ -96,6 +103,9 @@ export function ImportAudioDialog({
   const [splitterChoice, setSplitterChoice] = useState<SplitterChoice>(DEFAULT_SPLITTER_CHOICE);
   const [glossary, setGlossary] = useState('');
   const [speakerLabels, setSpeakerLabels] = useState(false);
+  const [rememberedEngine, setRememberedEngine] = useState<SpeakerEngine>('fast');
+  const speakerEngines = useSpeakerEngines();
+  const speakerEngine = effectiveSpeakerEngine(rememberedEngine, speakerEngines);
 
   // Always start as false — represents "dialog has not yet been opened".
   // Do NOT initialize from the `open` prop: if the component mounts with open=true
@@ -160,6 +170,7 @@ export function ImportAudioDialog({
       setSplitterChoice(readSplitterChoice());
       setGlossary(readGlossary());
       setSpeakerLabels(readSpeakerLabels());
+      setRememberedEngine(readSpeakerEngine());
 
       // Validate preselected file if provided
       if (preselectedFile) {
@@ -216,6 +227,7 @@ export function ImportAudioDialog({
     writeSplitterChoice(splitterChoice);
     writeGlossary(glossary);
     writeSpeakerLabels(speakerLabels);
+    writeSpeakerEngine(speakerEngine);
     writeLastModelKey(selectedModelKey);
     await startImport(
       fileInfo.path,
@@ -225,7 +237,8 @@ export function ImportAudioDialog({
       selectedModel?.provider || null,
       toSplitterConfig(splitterChoice),
       glossaryToSend(glossary, selectedModel?.provider),
-      speakerLabels
+      speakerLabels,
+      speakerEngine
     );
   };
 
@@ -427,10 +440,13 @@ export function ImportAudioDialog({
 
                       {/* Who spoke when */}
                       <SpeakerLabelsField
-                checked={speakerLabels}
-                onChange={setSpeakerLabels}
-                standardSplitting={splitterChoice.mode === 'original'}
-              />
+                        checked={speakerLabels}
+                        onChange={setSpeakerLabels}
+                        standardSplitting={splitterChoice.mode === 'original'}
+                        engine={speakerEngine}
+                        onEngineChange={setRememberedEngine}
+                        engines={speakerEngines}
+                      />
 
                       {/* How the audio is cut into pieces for the model */}
                       <AudioSplitterOptions

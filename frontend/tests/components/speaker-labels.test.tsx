@@ -33,3 +33,49 @@ test('with Standard splitting the note says Smart pauses is used instead', () =>
   const smart = JSON.stringify(render(<SpeakerLabelsField checked={true} onChange={() => {}} standardSplitting={false} />).toJSON());
   expect(smart).not.toContain('Smart pauses');
 });
+
+const noCard = {
+  accurateAvailable: false,
+  accurateNote: 'Needs an Nvidia RTX graphics card',
+  gpu: { state: 'noCard' as const },
+};
+const rtx = {
+  accurateAvailable: true,
+  accurateNote: 'Uses your NVIDIA GeForce RTX 5080',
+  gpu: { state: 'ready' as const, name: 'NVIDIA GeForce RTX 5080', capability: '12.0', memoryMb: 16384 },
+};
+
+function radios(renderer: ReactTestRenderer) {
+  return renderer.root.findAll((node) => node.type === 'input' && node.props.type === 'radio');
+}
+
+test('without a card Accurate is greyed out with the reason', () => {
+  const renderer = render(
+    <SpeakerLabelsField checked={true} onChange={() => {}} engine="fast" onEngineChange={() => {}} engines={noCard} />,
+  );
+  const [fast, accurate] = radios(renderer);
+  expect(fast.props.checked).toBe(true);
+  expect(fast.props.disabled).toBe(false);
+  expect(accurate.props.disabled).toBe(true);
+  expect(JSON.stringify(renderer.toJSON())).toContain('Needs an Nvidia RTX graphics card');
+});
+
+test('with a card Accurate can be picked and names the card', () => {
+  const picked: string[] = [];
+  const renderer = render(
+    <SpeakerLabelsField checked={true} onChange={() => {}} engine="fast" onEngineChange={(e) => picked.push(e)} engines={rtx} />,
+  );
+  const accurate = radios(renderer)[1];
+  expect(accurate.props.disabled).toBe(false);
+  act(() => accurate.props.onChange());
+  expect(picked).toEqual(['accurate']);
+  expect(JSON.stringify(renderer.toJSON())).toContain('Uses your NVIDIA GeForce RTX 5080');
+});
+
+test('the engine choice is hidden while labels are off, and waits for the check', () => {
+  const off = render(<SpeakerLabelsField checked={false} onChange={() => {}} engine="fast" onEngineChange={() => {}} engines={rtx} />);
+  expect(radios(off)).toHaveLength(0);
+  const checking = render(<SpeakerLabelsField checked={true} onChange={() => {}} engine="fast" onEngineChange={() => {}} engines={null} />);
+  expect(radios(checking)[1].props.disabled).toBe(true);
+  expect(JSON.stringify(checking.toJSON())).toContain('Checking for an Nvidia graphics card');
+});

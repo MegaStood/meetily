@@ -4,6 +4,7 @@ import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import Analytics from '@/lib/analytics';
 import { applyPinnedSummaryLanguageToMeeting } from '@/lib/summary-language-preferences';
 import type { SplitterConfig } from '@/lib/audio-splitter';
+import type { SpeakerEngine } from '@/lib/speaker-engines';
 import { toast } from 'sonner';
 
 export interface AudioFileInfo {
@@ -31,6 +32,12 @@ export interface ImportError {
   error: string;
 }
 
+/** Something to know about an import that still finishes. */
+export interface ImportWarning {
+  warning: string;
+  details?: string | null;
+}
+
 export type ImportStatus = 'idle' | 'validating' | 'processing' | 'complete' | 'error';
 
 export interface UseImportAudioOptions {
@@ -55,7 +62,8 @@ export interface UseImportAudioReturn {
     provider?: string | null,
     splitter?: SplitterConfig | null,
     glossary?: string | null,
-    speakerLabels?: boolean
+    speakerLabels?: boolean,
+    speakerEngine?: SpeakerEngine
   ) => Promise<void>;
   cancelImport: () => Promise<void>;
   reset: () => void;
@@ -151,6 +159,24 @@ export function useImportAudio({
         return;
       }
       unlisteners.push(unlistenError);
+
+      // Warning event: the import goes on (for example speaker labels made
+      // with Fast because Accurate could not run)
+      const unlistenWarning = await listen<ImportWarning>(
+        'import-warning',
+        (event) => {
+          if (isCancelledRef.current) return;
+          toast.warning(event.payload.warning, {
+            description: event.payload.details ?? undefined,
+          });
+        }
+      );
+      if (cleanedUpRef.current) {
+        unlistenWarning();
+        unlisteners.forEach(u => u());
+        return;
+      }
+      unlisteners.push(unlistenWarning);
     };
 
     setupListeners();
@@ -215,7 +241,8 @@ export function useImportAudio({
       provider?: string | null,
       splitter?: SplitterConfig | null,
       glossary?: string | null,
-      speakerLabels?: boolean
+      speakerLabels?: boolean,
+      speakerEngine?: SpeakerEngine
     ) => {
       isCancelledRef.current = false;
       setStatus('processing');
@@ -245,6 +272,8 @@ export function useImportAudio({
           glossary: glossary || null,
           // find who spoke when and label the rows "Speaker 1", "Speaker 2", ...
           speakerLabels: speakerLabels === true,
+          // Fast (any computer) or Accurate (Nvidia graphics card; falls back to Fast)
+          speakerEngine: speakerLabels === true ? (speakerEngine ?? 'fast') : null,
         });
       } catch (err: any) {
         setStatus('error');

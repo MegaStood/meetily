@@ -38,6 +38,11 @@ keyboard. It runs in the workflow `.github/workflows/smoke-windows.yml`.
      row gets a speaker, which means the bundled speaker models load and run
      on this machine. Extra: each voice keeps one label and the two voices
      get different ones (synthetic voices are easy; real meetings are not).
+     The import asks for the Accurate engine: these machines have no Nvidia
+     card, so the app must offer Accurate greyed out
+     (`get_speaker_engines_command`) and, asked anyway, fall back to Fast with
+     the warning "Fast speaker labels were used" (both required). Accurate on
+     a real card can only be tried on a PC that has one.
 3. **Import with Qwen3-ASR and a glossary** (`import-smoke.mjs --engine qwen`)
    - the app downloads the Qwen3-ASR model (two files, 2.4 GB) itself and
      checks their sizes and SHA-256;
