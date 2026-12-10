@@ -1,3 +1,5 @@
+mod asr;
+
 use std::io::{self, BufRead, Write};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -14,6 +16,9 @@ use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{AddBos, LlamaModel};
 use serde::{Deserialize, Serialize};
+
+use asr::engine::{AsrEngine, AsrModel, Transcript};
+use asr::prompt::PromptOptions;
 
 // ============================================================================
 // Protocol Messages (JSON over stdin/stdout)
@@ -37,17 +42,104 @@ enum Request {
         penalty_last_n: Option<i32>,
         stop_tokens: Option<Vec<String>>,
     },
+    /// Speech to text with Qwen3-ASR for one piece of audio.
+    Transcribe(TranscribeRequest),
     Ping,
     Shutdown,
 }
+
+/// One piece of audio to transcribe.
+#[derive(Debug, Deserialize, PartialEq)]
+struct TranscribeRequest {
+    /// The Qwen3-ASR text model (GGUF).
+    model_path: String,
+    /// Its audio encoder (the "mmproj" GGUF).
+    mmproj_path: String,
+    /// Raw little-endian f32 samples, mono, 16 kHz.
+    audio_path: String,
+    /// English name of the language to write ("Chinese"); detected when absent.
+    language: Option<String>,
+    /// Names, terms or instructions for the model.
+    context: Option<String>,
+    context_size: Option<u32>,
+    /// `false` keeps the model on the processor. Default: use the GPU the
+    /// helper was built for.
+    use_gpu: Option<bool>,
+}
+
+impl TranscribeRequest {
+    fn model(&self) -> AsrModel {
+        AsrModel {
+            model: PathBuf::from(&self.model_path),
+            mmproj: PathBuf::from(&self.mmproj_path),
+            use_gpu: self.use_gpu.unwrap_or(true),
+        }
+    }
+
+    fn prompt_options(&self) -> PromptOptions {
+        PromptOptions {
+            context: self.context.clone().unwrap_or_default(),
+            language: self.language.clone(),
+        }
+    }
+
+    fn context_size(&self) -> u32 {
+        self.context_size.unwrap_or(DEFAULT_ASR_CONTEXT_SIZE).max(MIN_ASR_CONTEXT_SIZE)
+    }
+}
+
+/// Room for about two minutes of audio (13 tokens a second) and its text.
+const DEFAULT_ASR_CONTEXT_SIZE: u32 = 4096;
+const MIN_ASR_CONTEXT_SIZE: u32 = 512;
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Response {
     Response { text: String, error: Option<String> },
+    /// Answer to `Transcribe`. With `error` set, the other fields are empty.
+    Transcript {
+        text: String,
+        language: Option<String>,
+        error: Option<String>,
+        audio_secs: f32,
+        prompt_tokens: usize,
+        generated_tokens: usize,
+        total_ms: u64,
+        hit_token_limit: bool,
+        stopped_repeating: bool,
+    },
     Pong,
     Goodbye,
     Error { message: String },
+}
+
+impl Response {
+    fn transcript(result: Result<Transcript>) -> Self {
+        match result {
+            Ok(transcript) => Response::Transcript {
+                text: transcript.text,
+                language: transcript.language,
+                error: None,
+                audio_secs: transcript.audio_secs,
+                prompt_tokens: transcript.prompt_tokens,
+                generated_tokens: transcript.generated_tokens,
+                total_ms: transcript.total_ms as u64,
+                hit_token_limit: transcript.hit_token_limit,
+                stopped_repeating: transcript.stopped_repeating,
+            },
+            Err(error) => Response::Transcript {
+                text: String::new(),
+                language: None,
+                error: Some(format!("{error:#}")),
+                audio_secs: 0.0,
+                prompt_tokens: 0,
+                generated_tokens: 0,
+                total_ms: 0,
+                hit_token_limit: false,
+                stopped_repeating: false,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -280,6 +372,8 @@ fn get_default_gpu_layers(model_path: &PathBuf, context_size: u32) -> u32 {
 
 struct ModelState {
     backend: LlamaBackend,
+    /// The speech model, when the helper is used for transcription.
+    asr: Option<AsrEngine>,
     model: Option<LlamaModel>,
     model_path: Option<PathBuf>,
     context_size: u32,
@@ -291,6 +385,7 @@ impl ModelState {
         let backend = LlamaBackend::init().context("Failed to init LlamaBackend")?;
         Ok(Self {
             backend,
+            asr: None,
             model: None,
             model_path: None,
             context_size: 2048,
@@ -312,6 +407,49 @@ impl ModelState {
 
     fn seconds_since_activity(&self) -> u64 {
         Self::current_timestamp() - self.last_activity.load(Ordering::SeqCst)
+    }
+
+    /// Threads for model work: half the cores plus two, so the app stays responsive.
+    fn worker_threads() -> i32 {
+        std::thread::available_parallelism()
+            .map(|n| ((n.get() as i32 / 2) + 2).max(1))
+            .unwrap_or(2)
+    }
+
+    /// Transcribes the audio of `request`, loading the speech model first when
+    /// it is not the one in memory.
+    fn transcribe(&mut self, request: &TranscribeRequest) -> Result<Transcript> {
+        let wanted = request.model();
+        let threads = Self::worker_threads();
+        if self.asr.as_ref().map(AsrEngine::loaded) != Some(&wanted) {
+            // Free the old model before the new one takes its memory.
+            self.asr = None;
+            eprintln!(
+                "📥 Loading speech model: {} (gpu: {})",
+                wanted.model.display(),
+                wanted.use_gpu
+            );
+            self.asr = Some(AsrEngine::load(&self.backend, wanted, threads)?);
+            eprintln!("✅ Speech model loaded");
+        }
+        let samples = asr::audio::read_samples(&PathBuf::from(&request.audio_path))?;
+        let engine = self.asr.as_ref().context("speech model not loaded")?;
+        let transcript = engine.transcribe(
+            &self.backend,
+            &samples,
+            &request.prompt_options(),
+            request.context_size(),
+            threads,
+        )?;
+        eprintln!(
+            "📊 Transcribed {:.1}s of audio in {:.1}s ({} prompt tokens, {} generated)",
+            transcript.audio_secs,
+            transcript.total_ms as f64 / 1000.0,
+            transcript.prompt_tokens,
+            transcript.generated_tokens
+        );
+        self.update_activity();
+        Ok(transcript)
     }
 
     fn load_model_if_needed(&mut self, model_path: PathBuf, context_size: u32) -> Result<()> {
@@ -545,7 +683,33 @@ fn send_response(response: &Response) -> Result<()> {
     Ok(())
 }
 
+/// Makes the C runtime read file paths as UTF-8 on Windows.
+///
+/// llama.cpp opens the audio encoder file through a C++ stream with a
+/// narrow-character path. Windows reads such a path in the system code page,
+/// so a models folder below a user name with, say, Chinese characters could
+/// not be opened. Only the character set is changed (`LC_CTYPE`); number
+/// formats stay as they are.
+#[cfg(windows)]
+fn use_utf8_file_paths() {
+    extern "C" {
+        fn setlocale(category: i32, locale: *const std::os::raw::c_char) -> *mut std::os::raw::c_char;
+    }
+    const LC_CTYPE: i32 = 2;
+    // SAFETY: called once at startup, before any other thread exists, with a
+    // NUL-terminated string.
+    let result = unsafe { setlocale(LC_CTYPE, b".UTF8\0".as_ptr().cast()) };
+    if result.is_null() {
+        eprintln!("⚠️ Could not switch file paths to UTF-8; paths with non-English characters may fail");
+    }
+}
+
+#[cfg(not(windows))]
+fn use_utf8_file_paths() {}
+
 fn main() -> Result<()> {
+    use_utf8_file_paths();
+
     // Get idle timeout from environment variable (default 5 minutes)
     let idle_timeout_secs = std::env::var("LLAMA_IDLE_TIMEOUT")
         .ok()
@@ -645,6 +809,9 @@ fn main() -> Result<()> {
                             }
                         }
                     }
+                    Ok(Request::Transcribe(request)) => {
+                        send_response(&Response::transcript(state.transcribe(&request)))?;
+                    }
                     Ok(Request::Ping) => {
                         state.update_activity();
                         send_response(&Response::Pong)?;
@@ -676,6 +843,73 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcribe_request_reads_all_fields_and_fills_defaults() {
+        let json = r#"{"type":"transcribe","model_path":"m.gguf","mmproj_path":"mm.gguf","audio_path":"a.f32","language":"Chinese","context":"Names: Acme","context_size":2048,"use_gpu":false}"#;
+        let Request::Transcribe(request) = serde_json::from_str::<Request>(json).unwrap() else {
+            panic!("expected transcribe request");
+        };
+        assert_eq!(
+            request.model(),
+            AsrModel {
+                model: PathBuf::from("m.gguf"),
+                mmproj: PathBuf::from("mm.gguf"),
+                use_gpu: false
+            }
+        );
+        assert_eq!(
+            request.prompt_options(),
+            PromptOptions {
+                context: "Names: Acme".into(),
+                language: Some("Chinese".into())
+            }
+        );
+        assert_eq!(request.context_size(), 2048);
+
+        let minimal = r#"{"type":"transcribe","model_path":"m","mmproj_path":"mm","audio_path":"a"}"#;
+        let Request::Transcribe(request) = serde_json::from_str::<Request>(minimal).unwrap() else {
+            panic!("expected transcribe request");
+        };
+        assert!(request.model().use_gpu, "the GPU is used unless the app says otherwise");
+        assert_eq!(request.prompt_options(), PromptOptions::default());
+        assert_eq!(request.context_size(), DEFAULT_ASR_CONTEXT_SIZE);
+    }
+
+    #[test]
+    fn transcribe_request_keeps_a_usable_context_size() {
+        let json = r#"{"type":"transcribe","model_path":"m","mmproj_path":"mm","audio_path":"a","context_size":8}"#;
+        let Request::Transcribe(request) = serde_json::from_str::<Request>(json).unwrap() else {
+            panic!("expected transcribe request");
+        };
+        assert_eq!(request.context_size(), MIN_ASR_CONTEXT_SIZE);
+    }
+
+    #[test]
+    fn transcript_response_carries_the_text_or_the_error() {
+        let ok = Response::transcript(Ok(Transcript {
+            text: "你好 world".into(),
+            language: Some("Chinese".into()),
+            audio_secs: 2.5,
+            prompt_tokens: 60,
+            generated_tokens: 5,
+            total_ms: 1234,
+            hit_token_limit: false,
+            stopped_repeating: false,
+        }));
+        let json: serde_json::Value = serde_json::from_str(&serde_json::to_string(&ok).unwrap()).unwrap();
+        assert_eq!(json["type"], "transcript");
+        assert_eq!(json["text"], "你好 world");
+        assert_eq!(json["language"], "Chinese");
+        assert_eq!(json["error"], serde_json::Value::Null);
+        assert_eq!(json["total_ms"], 1234);
+
+        let failed = Response::transcript(Err(anyhow::anyhow!("model file not found: m.gguf")));
+        let json: serde_json::Value = serde_json::from_str(&serde_json::to_string(&failed).unwrap()).unwrap();
+        assert_eq!(json["type"], "transcript");
+        assert_eq!(json["text"], "");
+        assert_eq!(json["error"], "model file not found: m.gguf");
+    }
 
     #[test]
     fn generate_request_defaults_penalties_when_omitted() {
