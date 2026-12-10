@@ -79,6 +79,11 @@ pub fn diarize(models_dir: &Path, audio: &[f32]) -> Result<Vec<SpeakerTurn>> {
         audio.len() as f64 / f64::from(SAMPLE_RATE),
         started.elapsed().as_secs_f64()
     );
+    // Times and speaker numbers only, never meeting content.
+    info!(
+        "Diarization turns: {}",
+        describe_turns(&turns, LOGGED_TURNS)
+    );
     Ok(turns)
 }
 
@@ -94,6 +99,29 @@ pub fn to_turns(raw: impl IntoIterator<Item = (f64, f64, u32)>) -> Vec<SpeakerTu
         .filter(|t| t.duration_ms() > 0)
         .collect();
     number_by_first_appearance(&turns)
+}
+
+/// How many turns the log shows at most.
+const LOGGED_TURNS: usize = 40;
+
+/// `"0.0-3.6 S1, 4.4-8.1 S1, ..."` for the first `limit` turns.
+pub fn describe_turns(turns: &[SpeakerTurn], limit: usize) -> String {
+    let mut text: Vec<String> = turns
+        .iter()
+        .take(limit)
+        .map(|t| {
+            format!(
+                "{:.1}-{:.1} S{}",
+                t.start_ms as f64 / 1000.0,
+                t.end_ms as f64 / 1000.0,
+                t.speaker
+            )
+        })
+        .collect();
+    if turns.len() > limit {
+        text.push(format!("... {} more", turns.len() - limit));
+    }
+    text.join(", ")
 }
 
 /// Number of different speakers among `turns`.
@@ -148,6 +176,21 @@ mod tests {
             ]
         );
         assert_eq!(count_speakers(&turns), 2);
+    }
+
+    #[test]
+    fn turns_are_described_with_times_and_numbers_only() {
+        let turns = vec![
+            SpeakerTurn::new(0, 3_600, 1),
+            SpeakerTurn::new(4_380, 8_080, 2),
+            SpeakerTurn::new(9_000, 9_500, 1),
+        ];
+        assert_eq!(
+            describe_turns(&turns, 5),
+            "0.0-3.6 S1, 4.4-8.1 S2, 9.0-9.5 S1"
+        );
+        assert_eq!(describe_turns(&turns, 1), "0.0-3.6 S1, ... 2 more");
+        assert_eq!(describe_turns(&[], 5), "");
     }
 
     #[test]

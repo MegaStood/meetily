@@ -104,16 +104,11 @@ pub fn number_by_first_appearance(turns: &[SpeakerTurn]) -> Vec<SpeakerTurn> {
 /// until their turn ends; a turn lying wholly inside another is dropped.
 pub fn regions(turns: &[SpeakerTurn], total_ms: Ms, config: &TurnConfig) -> Vec<Region> {
     let exclusive = exclusive_timeline(turns, total_ms);
-    let absorbed = absorb_short_turns(exclusive, config.min_turn_ms);
-
-    // Join consecutive turns of the same speaker.
-    let mut runs: Vec<SpeakerTurn> = Vec::new();
-    for t in absorbed {
-        match runs.last_mut() {
-            Some(last) if last.speaker == t.speaker => last.end_ms = last.end_ms.max(t.end_ms),
-            _ => runs.push(t),
-        }
-    }
+    // Join before absorbing: a short first word of a turn ("Agreed.", then a
+    // pause, then the rest) belongs to the turn that follows it, not to the
+    // speaker before.
+    let joined = join_runs(exclusive);
+    let runs = join_runs(absorb_short_turns(joined, config.min_turn_ms));
 
     let mut out = Vec::with_capacity(runs.len());
     for (i, run) in runs.iter().enumerate() {
@@ -245,6 +240,18 @@ fn absorb_short_turns(turns: Vec<SpeakerTurn>, min_turn_ms: Ms) -> Vec<SpeakerTu
         .collect()
 }
 
+/// Joins consecutive turns of the same speaker, across the pauses between them.
+fn join_runs(turns: Vec<SpeakerTurn>) -> Vec<SpeakerTurn> {
+    let mut runs: Vec<SpeakerTurn> = Vec::with_capacity(turns.len());
+    for t in turns {
+        match runs.last_mut() {
+            Some(last) if last.speaker == t.speaker => last.end_ms = last.end_ms.max(t.end_ms),
+            _ => runs.push(t),
+        }
+    }
+    runs
+}
+
 /// Where one speaker's region ends and the next one's begins.
 fn border(before: &SpeakerTurn, after: &SpeakerTurn) -> Ms {
     if after.start_ms > before.end_ms {
@@ -333,6 +340,27 @@ mod tests {
         let turns = [turn(0.0, 20.0, 1), turn(20.5, 21.0, 2), turn(21.5, 40.0, 1)];
         let got = regions(&turns, 40_000, &TurnConfig::default());
         assert_eq!(got, vec![region(0.0, 40.0, 1)]);
+    }
+
+    #[test]
+    fn a_short_first_word_after_a_pause_stays_with_its_own_turn() {
+        // Seen on Windows: speaker 2 says "Agreed." (0.6 s), pauses, then goes on.
+        // The short word must open speaker 2's region, not end speaker 1's.
+        let turns = [
+            turn(0.0, 10.0, 1),
+            turn(10.6, 11.2, 2),
+            turn(11.6, 16.0, 2),
+            turn(16.8, 25.0, 1),
+        ];
+        let got = regions(&turns, 25_000, &TurnConfig::default());
+        assert_eq!(
+            got,
+            vec![
+                region(0.0, 10.3, 1),
+                region(10.3, 16.4, 2),
+                region(16.4, 25.0, 1)
+            ]
+        );
     }
 
     #[test]

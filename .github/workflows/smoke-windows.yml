@@ -222,6 +222,11 @@ jobs:
               Get-Content -Path $_.FullName -Tail 250
               Write-Host "::endgroup::"
             }
+          # Speaker turns (times and numbers only) from the whole app log.
+          Get-ChildItem -Recurse -Path $env:SMOKE_OUT -Filter *.log |
+            Where-Object { $_.FullName -like '*app-logs-*' } |
+            Select-String -Pattern 'Diarization' |
+            ForEach-Object { Write-Host $_.Line }
 
       - name: Upload report, screenshots and logs
         if: always()
