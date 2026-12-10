@@ -139,11 +139,19 @@ export class TauriApp {
   async navigate(path, timeoutMs = 60_000) {
     const target = new URL(path, await this.session.currentUrl()).toString();
     await this.session.navigateTo(target);
-    return this.waitUntilReady(timeoutMs);
+    const page = await this.waitUntilReady(timeoutMs);
+    // The new page has lost the recorder: listen again, or later events
+    // (an import's warnings) would silently go unseen.
+    if (this.recordedEvents) await this.recordEvents(this.recordedEvents);
+    return page;
   }
 
-  /** Starts recording the named app events; read them with `takeEvents`. */
+  /**
+   * Starts recording the named app events; read them with `takeEvents`.
+   * Recording starts again by itself after `navigate`.
+   */
   recordEvents(names) {
+    this.recordedEvents = names;
     return this.session.execute(RECORD_EVENTS, [names]);
   }
 

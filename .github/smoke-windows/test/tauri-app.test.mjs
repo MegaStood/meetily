@@ -17,11 +17,17 @@ function fakeSession({ commands = {}, pages = [], url = 'http://tauri.localhost/
   const started = [];
   const running = new Map();
   const navigated = [];
+  const recorded = [];
   return {
     started,
     navigated,
+    recorded,
     async execute(script, args = []) {
       if (script.includes('document.readyState')) return pages.length > 1 ? pages.shift() : pages[0];
+      if (script.includes('__smokeEvents = window.__smokeEvents ||')) {
+        recorded.push(args[0]);
+        return true;
+      }
       if (script.includes('__smokeCalls = window.__smokeCalls')) {
         const [id, command, payload] = args;
         started.push({ command, payload });
@@ -118,4 +124,18 @@ test('navigate resolves the path against the current page', async () => {
   const session = fakeSession({ pages: [{ ready: 'complete', tauri: true, url: 'x', title: 't' }] });
   await new TauriApp(session, clock).navigate('/meeting-details?id=m-1');
   assert.deepEqual(session.navigated, ['http://tauri.localhost/meeting-details?id=m-1']);
+});
+
+test('navigate listens again for the events being recorded', async () => {
+  const clock = fakeClock();
+  const session = fakeSession({ pages: [{ ready: 'complete', tauri: true, url: 'x', title: 't' }] });
+  const app = new TauriApp(session, clock);
+  await app.navigate('/a');
+  assert.deepEqual(session.recorded, [], 'nothing recorded, nothing to renew');
+  await app.recordEvents(['import-warning', 'import-error']);
+  await app.navigate('/b');
+  assert.deepEqual(session.recorded, [
+    ['import-warning', 'import-error'],
+    ['import-warning', 'import-error'],
+  ]);
 });
