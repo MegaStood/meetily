@@ -18,6 +18,8 @@ def ed(a, b):
         prev = cur
     return prev[-1]
 def lat(s): return len(re.findall(r"[A-Za-z]+", s))
+MK = set("嘅咗佢唔喺啲嘢冇係噉咁嚟哋")
+def mk(s): return sum(c in MK for c in s)
 for l in sys.stdin:
     d = json.loads(l)
     if "error" in d: print("ERROR", d["clip"], d["target"]); continue
@@ -25,7 +27,7 @@ for l in sys.stdin:
     er = ed(r, h) / max(1, len(r))
     cjk = [c for c in d["text"] if "一" <= c <= "鿿"]
     trad = sum(1 for c in cjk if t2s.convert(c) != c) / max(1, len(cjk))
-    lang = d["args"][d["args"].index("--language") + 1] if "--language" in d["args"] else "auto"
+    lang = (d["args"][d["args"].index("--language") + 1] if "--language" in d["args"] else "auto") + ("+ctx" if "--context" in d["args"] else "")
     st = d["stats"]
-    print(f"{d['clip']:15s} {d['secs']:5.0f}s {lang:9s} det={str(d['language']):10s} err={er*100:5.1f}% raw_err={d['error_rate']*100:5.1f}% en_words hyp/ref={lat(d['text'])}/{lat(d['ref'])} trad={trad:.2f} rtf={st['rtf']:.2f} gen={st['generated_tokens']} cap={st['hit_token_limit']}")
+    print(f"{d['clip']:15s} {d['secs']:5.0f}s {lang:9s} det={str(d['language']):10s} err={er*100:5.1f}% raw_err={d['error_rate']*100:5.1f}% en_words hyp/ref={lat(d['text'])}/{lat(d['ref'])} yue_markers hyp/ref={mk(d['text'])}/{mk(d['ref'])} trad={trad:.2f} rtf={st['rtf']:.2f} gen={st['generated_tokens']} cap={st['hit_token_limit']}")
     if "-v" in sys.argv: print("   HYP", d["text"][:300]); print("   REF", d["ref"][:300])

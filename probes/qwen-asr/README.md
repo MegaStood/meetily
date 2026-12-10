@@ -71,6 +71,11 @@ Transcribe each sentence in the language spoken; do not translate.*
 - **Whole English sentences** between Cantonese sentences get dropped or **translated into Chinese**
   (auto and Cantonese keep 0-17 of 110 English words). Forcing Chinese helps, and the context prompt fixes it at 60 s.
   At 106 s, 18-33 % of English words are still lost, so mixed meetings want spans of 60 s or less.
+- **Colloquial Cantonese + Mandarin** (14 words.hk example sentences full of 嘅/咗/佢/唔/喺 spliced with 7 FLEURS
+  Mandarin sentences, 57 / 119 s): 8.5 / 9.3-9.6 % in every mode (auto, Cantonese, Chinese, Chinese + context gave
+  near-identical text). **No translation either way**: 41 of 46 Cantonese marker characters kept (misses are
+  homophones such as 啋→猜 or 噉→咁), and Mandarin sentences stay Mandarin (的, 了, 我们). Output was all Simplified
+  in every mode on this clip, which again shows that the script doesn't follow the language setting.
 - Auto detection is unsafe for Mandarin-English: it picks English, translates and loops, even with the context prompt.
 - Caveats: the spliced clips switch at sentence boundaries with a change of speaker, and FLEURS Cantonese is read
   written-style text, so this is weaker evidence than real meetings. MCE is a training split, and whether Qwen trained on it is unknown.
