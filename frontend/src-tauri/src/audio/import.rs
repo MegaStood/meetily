@@ -18,6 +18,9 @@ use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 use super::audio_processing::create_meeting_folder;
+use super::batch_engine::BatchEngine;
+use super::glossary::Glossary;
+use crate::qwen_asr_engine::batch::QwenBatch;
 use super::common::{create_transcript_segments, write_transcripts_json};
 use super::splitter::{
     plan_pieces, resolve_for_engine, vad_tuning, SplitterConfig, TranscriptCollector,
@@ -263,6 +266,7 @@ pub async fn start_import<R: Runtime>(
     model: Option<String>,
     provider: Option<String>,
     splitter: Option<SplitterConfig>,
+    glossary: Option<String>,
 ) -> Result<ImportResult> {
     // Acquire guard - ensures flag is cleared even on panic/early return
     let _guard = ImportGuard::acquire().map_err(|e| anyhow!(e))?;
@@ -270,7 +274,7 @@ pub async fn start_import<R: Runtime>(
     // Reset cancellation flag
     IMPORT_CANCELLED.store(false, Ordering::SeqCst);
 
-    let use_parakeet = provider.as_deref() == Some("parakeet");
+    let engine_kind = BatchEngine::from_provider(provider.as_deref());
     let result = run_import(
         app.clone(),
         source_path,
@@ -279,11 +283,12 @@ pub async fn start_import<R: Runtime>(
         model,
         provider,
         splitter,
+        glossary,
     )
     .await;
 
     // Unload the engine after the batch job (success, failure, or cancellation)
-    super::common::unload_engine_after_batch(use_parakeet).await;
+    super::common::unload_engine_after_batch(engine_kind).await;
 
     // Guard will automatically clear flag on drop
     // No need for manual: IMPORT_IN_PROGRESS.store(false, Ordering::SeqCst);
@@ -322,6 +327,7 @@ async fn run_import<R: Runtime>(
     model: Option<String>,
     provider: Option<String>,
     splitter: Option<SplitterConfig>,
+    glossary: Option<String>,
 ) -> Result<ImportResult> {
     let source = PathBuf::from(&source_path);
 
@@ -336,11 +342,26 @@ async fn run_import<R: Runtime>(
     );
 
     // Determine which provider to use (default to whisper)
-    let use_parakeet = provider.as_deref() == Some("parakeet");
+    let engine_kind = BatchEngine::from_provider(provider.as_deref());
+    let use_parakeet = engine_kind == BatchEngine::Parakeet;
 
     // How the audio is cut into pieces for the engine. `None` keeps the
     // original behaviour. Unusable settings are refused before any work starts.
-    let splitter = resolve_for_engine(splitter, use_parakeet)?;
+    let splitter = resolve_for_engine(splitter, engine_kind)?;
+
+    // The glossary is a hint for the engine: names and terms to expect.
+    let glossary = Glossary::from_argument(glossary.as_deref());
+    let whisper_prompt = glossary.whisper_prompt();
+    if use_parakeet && !glossary.is_empty() {
+        info!("Parakeet takes no hints; the glossary is not used for this job");
+    }
+
+    // Qwen3-ASR runs in the helper process. Opening the job checks that its
+    // model is downloaded, before any audio is decoded.
+    let qwen_batch = match engine_kind {
+        BatchEngine::QwenAsr => Some(QwenBatch::open(model.as_deref(), language.as_deref(), &glossary)?),
+        _ => None,
+    };
     let tuning = vad_tuning(splitter.as_ref(), VAD_REDEMPTION_TIME_MS);
 
     emit_progress(&app, "copying", 5, "Creating meeting folder...");
@@ -531,7 +552,7 @@ async fn run_import<R: Runtime>(
     emit_progress(&app, "transcribing", 30, "Loading transcription engine...");
 
     // Initialize the appropriate engine
-    let whisper_engine = if !use_parakeet && processable_count > 0 {
+    let whisper_engine = if engine_kind == BatchEngine::Whisper && processable_count > 0 {
         Some(get_or_init_whisper(&app, model.as_deref()).await?)
     } else {
         None
@@ -580,7 +601,13 @@ async fn run_import<R: Runtime>(
         }
 
         // Transcribe
-        let (text, conf) = if use_parakeet {
+        let (text, conf) = if let Some(qwen) = qwen_batch.as_ref() {
+            let text = qwen
+                .transcribe(&segment.samples)
+                .await
+                .map_err(|e| anyhow!("Qwen3-ASR transcription failed on segment {}: {}", i, e))?;
+            (text, 0.9f32)
+        } else if use_parakeet {
             let engine = parakeet_engine.as_ref().unwrap();
             let text = engine
                 .transcribe_audio(segment.samples.clone())
@@ -590,7 +617,11 @@ async fn run_import<R: Runtime>(
         } else {
             let engine = whisper_engine.as_ref().unwrap();
             let (text, conf, _) = engine
-                .transcribe_audio_with_confidence(segment.samples.clone(), language.clone())
+                .transcribe_audio_with_prompt(
+                    segment.samples.clone(),
+                    language.clone(),
+                    whisper_prompt.clone(),
+                )
                 .await
                 .map_err(|e| anyhow!("Whisper transcription failed on segment {}: {}", i, e))?;
             (text, conf)
@@ -974,6 +1005,7 @@ pub async fn start_import_audio_command<R: Runtime>(
     model: Option<String>,
     provider: Option<String>,
     splitter: Option<SplitterConfig>,
+    glossary: Option<String>,
 ) -> Result<ImportStarted, String> {
     // Check if import is already in progress (guard will be acquired in start_import)
     if IMPORT_IN_PROGRESS.load(Ordering::SeqCst) {
@@ -982,8 +1014,17 @@ pub async fn start_import_audio_command<R: Runtime>(
 
     // Spawn import in background
     tauri::async_runtime::spawn(async move {
-        let result =
-            start_import(app, source_path, title, language, model, provider, splitter).await;
+        let result = start_import(
+            app,
+            source_path,
+            title,
+            language,
+            model,
+            provider,
+            splitter,
+            glossary,
+        )
+        .await;
 
         if let Err(e) = result {
             error!("Import failed: {}", e);

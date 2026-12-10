@@ -43,6 +43,12 @@ pub(crate) mod common;
 // How import and retranscription cut a recording into pieces for the engine
 pub(crate) mod splitter;
 
+// Which speech engine an import or retranscription uses
+pub(crate) mod batch_engine;
+
+// Names and terms handed to the speech engine as a hint
+pub mod glossary;
+
 // Shared constants
 pub mod constants;
 

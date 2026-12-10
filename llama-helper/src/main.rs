@@ -101,6 +101,8 @@ enum Response {
         text: String,
         language: Option<String>,
         error: Option<String>,
+        /// Where a failure happened: `load`, `audio` or `transcribe`.
+        error_stage: Option<&'static str>,
         audio_secs: f32,
         prompt_tokens: usize,
         generated_tokens: usize,
@@ -114,12 +116,13 @@ enum Response {
 }
 
 impl Response {
-    fn transcript(result: Result<Transcript>) -> Self {
+    fn transcript(result: Result<Transcript, TranscribeFailure>) -> Self {
         match result {
             Ok(transcript) => Response::Transcript {
                 text: transcript.text,
                 language: transcript.language,
                 error: None,
+                error_stage: None,
                 audio_secs: transcript.audio_secs,
                 prompt_tokens: transcript.prompt_tokens,
                 generated_tokens: transcript.generated_tokens,
@@ -127,10 +130,11 @@ impl Response {
                 hit_token_limit: transcript.hit_token_limit,
                 stopped_repeating: transcript.stopped_repeating,
             },
-            Err(error) => Response::Transcript {
+            Err(failure) => Response::Transcript {
                 text: String::new(),
                 language: None,
-                error: Some(format!("{error:#}")),
+                error: Some(format!("{:#}", failure.error)),
+                error_stage: Some(failure.stage.name()),
                 audio_secs: 0.0,
                 prompt_tokens: 0,
                 generated_tokens: 0,
@@ -140,6 +144,36 @@ impl Response {
             },
         }
     }
+}
+
+/// The step of a transcription that failed. The app tries again without the
+/// GPU when loading the model failed, and not for the other steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TranscribeStage {
+    Load,
+    Audio,
+    Transcribe,
+}
+
+impl TranscribeStage {
+    fn name(self) -> &'static str {
+        match self {
+            TranscribeStage::Load => "load",
+            TranscribeStage::Audio => "audio",
+            TranscribeStage::Transcribe => "transcribe",
+        }
+    }
+
+    /// For `map_err`: marks an error with this stage.
+    fn failed(self) -> impl FnOnce(anyhow::Error) -> TranscribeFailure {
+        move |error| TranscribeFailure { stage: self, error }
+    }
+}
+
+#[derive(Debug)]
+struct TranscribeFailure {
+    stage: TranscribeStage,
+    error: anyhow::Error,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -418,7 +452,7 @@ impl ModelState {
 
     /// Transcribes the audio of `request`, loading the speech model first when
     /// it is not the one in memory.
-    fn transcribe(&mut self, request: &TranscribeRequest) -> Result<Transcript> {
+    fn transcribe(&mut self, request: &TranscribeRequest) -> Result<Transcript, TranscribeFailure> {
         let wanted = request.model();
         let threads = Self::worker_threads();
         if self.asr.as_ref().map(AsrEngine::loaded) != Some(&wanted) {
@@ -429,18 +463,27 @@ impl ModelState {
                 wanted.model.display(),
                 wanted.use_gpu
             );
-            self.asr = Some(AsrEngine::load(&self.backend, wanted, threads)?);
+            let engine = AsrEngine::load(&self.backend, wanted, threads)
+                .map_err(TranscribeStage::Load.failed())?;
+            self.asr = Some(engine);
             eprintln!("✅ Speech model loaded");
         }
-        let samples = asr::audio::read_samples(&PathBuf::from(&request.audio_path))?;
-        let engine = self.asr.as_ref().context("speech model not loaded")?;
-        let transcript = engine.transcribe(
-            &self.backend,
-            &samples,
-            &request.prompt_options(),
-            request.context_size(),
-            threads,
-        )?;
+        let samples = asr::audio::read_samples(&PathBuf::from(&request.audio_path))
+            .map_err(TranscribeStage::Audio.failed())?;
+        let engine = self
+            .asr
+            .as_ref()
+            .context("speech model not loaded")
+            .map_err(TranscribeStage::Load.failed())?;
+        let transcript = engine
+            .transcribe(
+                &self.backend,
+                &samples,
+                &request.prompt_options(),
+                request.context_size(),
+                threads,
+            )
+            .map_err(TranscribeStage::Transcribe.failed())?;
         eprintln!(
             "📊 Transcribed {:.1}s of audio in {:.1}s ({} prompt tokens, {} generated)",
             transcript.audio_secs,
@@ -902,13 +945,17 @@ mod tests {
         assert_eq!(json["text"], "你好 world");
         assert_eq!(json["language"], "Chinese");
         assert_eq!(json["error"], serde_json::Value::Null);
+        assert_eq!(json["error_stage"], serde_json::Value::Null);
         assert_eq!(json["total_ms"], 1234);
 
-        let failed = Response::transcript(Err(anyhow::anyhow!("model file not found: m.gguf")));
+        let failed = Response::transcript(Err(
+            TranscribeStage::Load.failed()(anyhow::anyhow!("model file not found: m.gguf"))
+        ));
         let json: serde_json::Value = serde_json::from_str(&serde_json::to_string(&failed).unwrap()).unwrap();
         assert_eq!(json["type"], "transcript");
         assert_eq!(json["text"], "");
         assert_eq!(json["error"], "model file not found: m.gguf");
+        assert_eq!(json["error_stage"], "load");
     }
 
     #[test]

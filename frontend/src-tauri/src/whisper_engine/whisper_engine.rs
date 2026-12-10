@@ -543,6 +543,19 @@ impl WhisperEngine {
     
     /// Transcribe audio with streaming support for partial results and adaptive quality
     pub async fn transcribe_audio_with_confidence(&self, audio_data: Vec<f32>, language: Option<String>) -> Result<(String, f32, bool)> {
+        self.transcribe_audio_with_prompt(audio_data, language, None).await
+    }
+
+    /// Like [`Self::transcribe_audio_with_confidence`], with an optional hint
+    /// for the model: text it treats as heard just before this audio, which
+    /// nudges it towards the spellings in it (a glossary of names and terms).
+    /// `None` runs the model exactly as without this method.
+    pub async fn transcribe_audio_with_prompt(
+        &self,
+        audio_data: Vec<f32>,
+        language: Option<String>,
+        initial_prompt: Option<String>,
+    ) -> Result<(String, f32, bool)> {
         let ctx_lock = self.current_context.read().await;
         let ctx = ctx_lock.as_ref()
             .ok_or_else(|| anyhow!("No model loaded. Please load a model first."))?;
@@ -568,6 +581,13 @@ impl WhisperEngine {
         };
         params.set_language(language_code);
         params.set_translate(should_translate);
+        // The prompt is handed to C as a string, which cannot hold a NUL.
+        let initial_prompt = initial_prompt
+            .map(|prompt| prompt.replace('\0', " "))
+            .filter(|prompt| !prompt.trim().is_empty());
+        if let Some(prompt) = initial_prompt.as_deref() {
+            params.set_initial_prompt(prompt);
+        }
 
         // CRITICAL: Disable timestamp tokens to prevent whisper.cpp chunking heuristics
         // The "single timestamp ending - skip entire chunk" optimization incorrectly discards

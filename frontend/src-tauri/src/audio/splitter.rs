@@ -20,6 +20,7 @@ use memo_core::chunking::{plan_chunks, Chunk, Ms, Seam, SpeechSpan};
 
 pub use memo_core::chunking::SplitterConfig;
 
+use super::batch_engine::BatchEngine;
 use super::common::split_segment_at_silence;
 use super::vad::{SpeechSegment, VadTuning};
 
@@ -32,11 +33,6 @@ const LEGACY_MAX_SEGMENT_SAMPLES: usize = 25 * SAMPLE_RATE as usize;
 /// Shortest pause the VAD is asked to report to a planner. Below this,
 /// ordinary gaps between syllables would be reported as pauses.
 const MIN_PLANNER_PAUSE_MS: Ms = 100;
-
-/// Whisper reads audio in windows of this length. The engine runs without
-/// timestamps, so a longer piece would be cut again at exactly this point,
-/// wherever that falls in a sentence.
-const WHISPER_WINDOW_MS: Ms = 30_000;
 
 /// Confidence recorded for planned pieces, the value the VAD reports for a
 /// segment it closed normally.
@@ -55,13 +51,13 @@ pub(crate) struct Piece {
 /// `None` stays `None`: the original path needs no settings.
 pub(crate) fn resolve_for_engine(
     requested: Option<SplitterConfig>,
-    use_parakeet: bool,
+    engine: BatchEngine,
 ) -> Result<Option<SplitterConfig>> {
     let Some(requested) = requested else {
         return Ok(None);
     };
 
-    let resolved = match engine_max_piece_ms(use_parakeet) {
+    let resolved = match engine.max_piece_ms() {
         Some(limit_ms) => requested.limited_to(limit_ms),
         None => requested.clone(),
     };
@@ -78,15 +74,6 @@ pub(crate) fn resolve_for_engine(
         );
     }
     Ok(Some(resolved))
-}
-
-/// The longest piece an engine handles well in one pass, if it has a limit.
-fn engine_max_piece_ms(use_parakeet: bool) -> Option<Ms> {
-    if use_parakeet {
-        None
-    } else {
-        Some(WHISPER_WINDOW_MS)
-    }
 }
 
 /// How the VAD should shape its segments for this run.
@@ -337,19 +324,34 @@ mod tests {
 
     #[test]
     fn whisper_pieces_are_limited_to_its_window_and_parakeet_pieces_are_not() {
-        let for_whisper = resolve_for_engine(Some(hybrid(60)), false)
+        let for_whisper = resolve_for_engine(Some(hybrid(60)), BatchEngine::Whisper)
             .unwrap()
             .unwrap();
         assert_eq!(for_whisper.max_chunk_ms(), 30_000);
 
-        let for_parakeet = resolve_for_engine(Some(hybrid(60)), true).unwrap().unwrap();
+        let for_parakeet = resolve_for_engine(Some(hybrid(60)), BatchEngine::Parakeet)
+            .unwrap()
+            .unwrap();
         assert_eq!(for_parakeet, hybrid(60));
 
         // A span that already fits is left alone.
-        let short = resolve_for_engine(Some(hybrid(20)), false)
+        let short = resolve_for_engine(Some(hybrid(20)), BatchEngine::Whisper)
             .unwrap()
             .unwrap();
         assert_eq!(short, hybrid(20));
+    }
+
+    #[test]
+    fn qwen_pieces_keep_the_default_span_and_stop_at_two_minutes() {
+        let default_span = resolve_for_engine(Some(hybrid(60)), BatchEngine::QwenAsr)
+            .unwrap()
+            .unwrap();
+        assert_eq!(default_span, hybrid(60));
+
+        let long = resolve_for_engine(Some(hybrid(300)), BatchEngine::QwenAsr)
+            .unwrap()
+            .unwrap();
+        assert_eq!(long.max_chunk_ms(), 120_000);
     }
 
     #[test]
@@ -365,13 +367,18 @@ mod tests {
 
     #[test]
     fn no_setting_resolves_to_no_setting() {
-        assert!(resolve_for_engine(None, false).unwrap().is_none());
-        assert!(resolve_for_engine(None, true).unwrap().is_none());
+        for engine in [
+            BatchEngine::Whisper,
+            BatchEngine::Parakeet,
+            BatchEngine::QwenAsr,
+        ] {
+            assert!(resolve_for_engine(None, engine).unwrap().is_none());
+        }
     }
 
     #[test]
     fn unusable_settings_are_refused_before_any_work_starts() {
-        let error = resolve_for_engine(Some(hybrid(1)), true).unwrap_err();
+        let error = resolve_for_engine(Some(hybrid(1)), BatchEngine::Parakeet).unwrap_err();
         assert!(error.to_string().contains("target_span_ms"), "{error}");
     }
 
@@ -533,7 +540,9 @@ mod tests {
                 mode,
                 ..SplitterConfig::default()
             };
-            let config = resolve_for_engine(Some(requested), false).unwrap().unwrap();
+            let config = resolve_for_engine(Some(requested), BatchEngine::Whisper)
+                .unwrap()
+                .unwrap();
             let pieces = plan_pieces(Some(&config), vad.clone(), &audio).unwrap();
 
             assert!(!pieces.is_empty(), "{mode:?}");
@@ -562,23 +571,22 @@ mod tests {
         println!("Recording: {total_s:.1}s");
 
         let mut runs: Vec<(String, Option<SplitterConfig>)> = vec![("original".into(), None)];
-        for (mode, use_parakeet) in [
-            (SplitMode::Hybrid, true),
-            (SplitMode::Hybrid, false),
-            (SplitMode::PauseSplit, true),
-            (SplitMode::FixedOverlap, true),
+        for (mode, engine) in [
+            (SplitMode::Hybrid, BatchEngine::Parakeet),
+            (SplitMode::Hybrid, BatchEngine::Whisper),
+            (SplitMode::PauseSplit, BatchEngine::Parakeet),
+            (SplitMode::FixedOverlap, BatchEngine::Parakeet),
         ] {
             let requested = SplitterConfig {
                 mode,
                 ..SplitterConfig::default()
             };
-            let config = resolve_for_engine(Some(requested), use_parakeet).unwrap();
-            let engine = if use_parakeet {
-                "no limit"
-            } else {
-                "30 s limit"
+            let config = resolve_for_engine(Some(requested), engine).unwrap();
+            let limit = match engine.max_piece_ms() {
+                Some(limit_ms) => format!("{} s limit", limit_ms / 1000),
+                None => "no limit".to_string(),
             };
-            runs.push((format!("{mode:?}, {engine}"), config));
+            runs.push((format!("{mode:?}, {limit}"), config));
         }
 
         for (name, config) in runs {

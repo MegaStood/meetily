@@ -17,7 +17,17 @@ pub(crate) async fn acquire_engine_lifecycle_lock() -> OwnedMutexGuard<()> {
 /// Unload the transcription engine after a batch job (import or retranscription).
 /// Skips unloading if a live recording is currently in progress, since recording
 /// uses the same global engine instances.
-pub(crate) async fn unload_engine_after_batch(use_parakeet: bool) {
+pub(crate) async fn unload_engine_after_batch(engine: super::batch_engine::BatchEngine) {
+    use super::batch_engine::BatchEngine;
+
+    // Qwen3-ASR runs in its own helper process, which live recording never
+    // uses, so it is stopped whether or not a recording is running.
+    if engine == BatchEngine::QwenAsr {
+        crate::qwen_asr_engine::commands::unload().await;
+        return;
+    }
+    let use_parakeet = engine == BatchEngine::Parakeet;
+
     let _engine_lifecycle_guard = acquire_engine_lifecycle_lock().await;
 
     if crate::audio::recording_commands::is_recording().await {

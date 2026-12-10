@@ -2,7 +2,10 @@
 
 use crate::audio::decoder::decode_audio_file;
 use crate::audio::vad::get_speech_chunks_with_tuning;
+use super::batch_engine::BatchEngine;
 use super::common::{create_transcript_segments, write_transcripts_json};
+use super::glossary::Glossary;
+use crate::qwen_asr_engine::batch::QwenBatch;
 use super::splitter::{
     plan_pieces, resolve_for_engine, vad_tuning, SplitterConfig, TranscriptCollector,
 };
@@ -99,6 +102,7 @@ pub async fn start_retranscription<R: Runtime>(
     model: Option<String>,
     provider: Option<String>,
     splitter: Option<SplitterConfig>,
+    glossary: Option<String>,
 ) -> Result<RetranscriptionResult> {
     // Acquire guard - ensures flag is cleared even on panic/early return
     let _guard = RetranscriptionGuard::acquire().map_err(|e| anyhow!(e))?;
@@ -106,7 +110,7 @@ pub async fn start_retranscription<R: Runtime>(
     // Reset cancellation flag
     RETRANSCRIPTION_CANCELLED.store(false, Ordering::SeqCst);
 
-    let use_parakeet = provider.as_deref() == Some("parakeet");
+    let engine_kind = BatchEngine::from_provider(provider.as_deref());
     let result = run_retranscription(
         app.clone(),
         meeting_id.clone(),
@@ -115,11 +119,12 @@ pub async fn start_retranscription<R: Runtime>(
         model,
         provider,
         splitter,
+        glossary,
     )
     .await;
 
     // Unload the engine after the batch job (success, failure, or cancellation)
-    super::common::unload_engine_after_batch(use_parakeet).await;
+    super::common::unload_engine_after_batch(engine_kind).await;
 
     // Guard will automatically clear flag on drop
     // No need for manual: RETRANSCRIPTION_IN_PROGRESS.store(false, Ordering::SeqCst);
@@ -191,16 +196,32 @@ async fn run_retranscription<R: Runtime>(
     model: Option<String>,
     provider: Option<String>,
     splitter: Option<SplitterConfig>,
+    glossary: Option<String>,
 ) -> Result<RetranscriptionResult> {
     let folder_path = PathBuf::from(&meeting_folder_path);
     let audio_path = find_audio_file(&folder_path)?;
 
     // Determine which provider to use (default to whisper)
-    let use_parakeet = provider.as_deref() == Some("parakeet");
+    let engine_kind = BatchEngine::from_provider(provider.as_deref());
+    let use_parakeet = engine_kind == BatchEngine::Parakeet;
 
     // How the audio is cut into pieces for the engine. `None` keeps the
     // original behaviour. Unusable settings are refused before any work starts.
-    let splitter = resolve_for_engine(splitter, use_parakeet)?;
+    let splitter = resolve_for_engine(splitter, engine_kind)?;
+
+    // The glossary is a hint for the engine: names and terms to expect.
+    let glossary = Glossary::from_argument(glossary.as_deref());
+    let whisper_prompt = glossary.whisper_prompt();
+    if use_parakeet && !glossary.is_empty() {
+        info!("Parakeet takes no hints; the glossary is not used for this job");
+    }
+
+    // Qwen3-ASR runs in the helper process. Opening the job checks that its
+    // model is downloaded, before any audio is decoded.
+    let qwen_batch = match engine_kind {
+        BatchEngine::QwenAsr => Some(QwenBatch::open(model.as_deref(), language.as_deref(), &glossary)?),
+        _ => None,
+    };
     let tuning = vad_tuning(splitter.as_ref(), VAD_REDEMPTION_TIME_MS);
 
     info!(
@@ -330,7 +351,7 @@ async fn run_retranscription<R: Runtime>(
     emit_progress(&app, &meeting_id, "transcribing", 25, "Loading transcription engine...");
 
     // Initialize the appropriate engine once (not per-segment)
-    let whisper_engine = if !use_parakeet {
+    let whisper_engine = if engine_kind == BatchEngine::Whisper {
         Some(get_or_init_whisper(&app, model.as_deref()).await?)
     } else {
         None
@@ -377,7 +398,13 @@ async fn run_retranscription<R: Runtime>(
         }
 
         // Transcribe this segment
-        let (text, conf) = if use_parakeet {
+        let (text, conf) = if let Some(qwen) = qwen_batch.as_ref() {
+            let text = qwen
+                .transcribe(&segment.samples)
+                .await
+                .map_err(|e| anyhow!("Qwen3-ASR transcription failed on segment {}: {}", i, e))?;
+            (text, 0.9f32)
+        } else if use_parakeet {
             let engine = parakeet_engine.as_ref().unwrap();
             let text = engine
                 .transcribe_audio(segment.samples.clone())
@@ -387,7 +414,11 @@ async fn run_retranscription<R: Runtime>(
         } else {
             let engine = whisper_engine.as_ref().unwrap();
             let (text, conf, _) = engine
-                .transcribe_audio_with_confidence(segment.samples.clone(), language.clone())
+                .transcribe_audio_with_prompt(
+                    segment.samples.clone(),
+                    language.clone(),
+                    whisper_prompt.clone(),
+                )
                 .await
                 .map_err(|e| anyhow!("Whisper transcription failed on segment {}: {}", i, e))?;
             (text, conf)
@@ -798,6 +829,7 @@ pub async fn start_retranscription_command<R: Runtime>(
     model: Option<String>,
     provider: Option<String>,
     splitter: Option<SplitterConfig>,
+    glossary: Option<String>,
 ) -> Result<RetranscriptionStarted, String> {
 
     // Check if retranscription is already in progress (guard will be acquired in start_retranscription)
@@ -818,6 +850,7 @@ pub async fn start_retranscription_command<R: Runtime>(
             model,
             provider,
             splitter,
+            glossary,
         )
         .await;
 

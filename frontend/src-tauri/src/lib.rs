@@ -52,6 +52,7 @@ pub mod groq;
 pub mod memo_export;
 pub mod openrouter;
 pub mod parakeet_engine;
+pub mod qwen_asr_engine;
 pub mod state;
 pub mod summary;
 pub mod tray;
@@ -671,6 +672,10 @@ pub fn run() {
             // Set Parakeet models directory
             parakeet_engine::commands::set_models_directory(&_app.handle());
 
+            // Qwen3-ASR (file import and re-transcription): folders only, the
+            // model is downloaded and loaded on first use
+            qwen_asr_engine::commands::initialize(&_app.handle());
+
             // Initialize Parakeet engine on startup
             tauri::async_runtime::spawn(async {
                 if let Err(e) = parakeet_engine::commands::parakeet_init().await {
@@ -954,6 +959,11 @@ pub fn run() {
             audio::import::is_import_in_progress_command,
             // Word-for-word memo export
             memo_export::export_meeting_memo_command,
+            // Qwen3-ASR models (engine for file import and re-transcription)
+            qwen_asr_engine::commands::qwen_asr_get_available_models,
+            qwen_asr_engine::commands::qwen_asr_download_model,
+            qwen_asr_engine::commands::qwen_asr_cancel_download,
+            qwen_asr_engine::commands::qwen_asr_delete_model,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
