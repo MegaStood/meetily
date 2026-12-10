@@ -11,6 +11,10 @@ serde_json = "1.0"
 # (see probes/qwen-asr on the branch feature/qwen-asr-probe). `mtmd` is the
 # multimodal API that feeds audio to the model.
 llama-cpp-2 = { version = "=0.1.147", features = ["mtmd"] }
+# The same build of llama.cpp as above, named directly for the one call that
+# llama-cpp-2 does not wrap: `mtmd_log_set` (see src/asr/log.rs). No features
+# of its own, so that nothing else is compiled.
+llama-cpp-sys-2 = { version = "=0.1.147", default-features = false }
 encoding_rs = "0.8"
 
 [features]

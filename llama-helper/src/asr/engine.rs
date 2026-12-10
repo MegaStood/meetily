@@ -22,6 +22,7 @@ use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 
 use super::audio::duration_secs;
+use super::log::keep_prompts_out_of_the_log;
 use super::prompt::{build_prompt, forced_language, max_new_tokens, parse_output, PromptOptions};
 use super::repetition::find_repetition;
 
@@ -73,6 +74,7 @@ impl AsrEngine {
                 bail!("model file not found: {}", path.display());
             }
         }
+        keep_prompts_out_of_the_log();
         let gpu_layers = if wanted.use_gpu { ALL_GPU_LAYERS } else { 0 };
         let model_params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers);
         let model = LlamaModel::load_from_file(backend, &wanted.model, &model_params)
