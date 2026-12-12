@@ -1,6 +1,7 @@
 // Retranscription module - allows re-processing stored audio with different settings
 
 use crate::audio::decoder::decode_audio_file;
+use crate::audio::speech_coverage::review_vad_result;
 use crate::audio::vad::get_speech_chunks_with_tuning;
 use super::batch_engine::BatchEngine;
 use super::common::{segments_from_rows, write_transcripts_json};
@@ -299,7 +300,7 @@ async fn run_retranscription<R: Runtime>(
     let meeting_id_for_vad = meeting_id.clone();
 
     // The full recording is handed back: a splitter slices its pieces from it.
-    let (speech_segments, audio_samples) = tokio::task::spawn_blocking(move || {
+    let (speech_segments, coverage_warning, audio_samples) = tokio::task::spawn_blocking(move || {
         get_speech_chunks_with_tuning(
             &audio_samples,
             tuning,
@@ -318,7 +319,12 @@ async fn run_retranscription<R: Runtime>(
                 !RETRANSCRIPTION_CANCELLED.load(Ordering::SeqCst)
             },
         )
-        .map(|segments| (segments, audio_samples))
+        .map(|segments| {
+            // The VAD can reject nearly all of a noisy or old recording:
+            // check it against the sound actually present.
+            let (segments, warning) = review_vad_result(&audio_samples, segments);
+            (segments, warning, audio_samples)
+        })
     })
     .await
     .map_err(|e| anyhow!("VAD task panicked: {}", e))?
@@ -351,6 +357,17 @@ async fn run_retranscription<R: Runtime>(
         if total_segments > 10 {
             debug!("  ... and {} more segments", total_segments - 10);
         }
+    }
+
+    if let Some(coverage) = coverage_warning {
+        let _ = app.emit(
+            "retranscription-warning",
+            RetranscriptionWarning {
+                meeting_id: meeting_id.clone(),
+                warning: coverage.title,
+                details: Some(coverage.details),
+            },
+        );
     }
 
     if total_segments == 0 {
