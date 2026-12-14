@@ -201,6 +201,8 @@ whisper-rs = { version = "0.13.2", features = ["raw-api"] }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic"] }
 # Accurate speaker labels on any DirectX 12 graphics chip (vendored speakrs patch).
 speakrs = { version = "=0.8.1", default-features = false, features = ["directml"] }
+# Lists the graphics adapters (DXGI) to pick one for DirectML.
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 futures-channel = "0.3.31"
 
 # Linux-specific dependencies

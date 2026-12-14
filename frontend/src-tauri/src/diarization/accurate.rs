@@ -2,14 +2,17 @@
 //!
 //! The pyannote community-1 recipe (segmentation-3.0, WeSpeaker ResNet34
 //! embeddings, VBx clustering) at full precision. In the app it runs only on
-//! an Nvidia graphics card, with speakrs's own CUDA kernels for the RTX 20 to
-//! 50 series: it needs the Nvidia driver and nothing else (no CUDA toolkit,
-//! cuDNN, cuBLAS or ONNX Runtime). On a 4-core processor the same engine runs
-//! at about real time, too slow to offer; the tests use that mode because the
-//! build machines have no graphics card.
+//! a graphics chip ([`super::device`]):
+//! - an Nvidia RTX card, with speakrs's own CUDA kernels: needs the Nvidia
+//!   driver and nothing else (no CUDA toolkit, cuDNN or cuBLAS);
+//! - any DirectX 12 chip on Windows, through ONNX Runtime's DirectML provider
+//!   (the vendored speakrs patch), with ONNX models downloaded on first use
+//!   ([`super::directml_models`]).
 //!
-//! Its model files (about 32 MB, shared by the processor and graphics-card
-//! modes) ship in `resources/diarization-accurate/`.
+//! On a 4-core processor the same engine runs at about real time, too slow to
+//! offer; the tests use that mode because the build machines have no graphics
+//! chip. The CUDA and processor modes share bundled safetensors weights
+//! (about 32 MB) in `resources/diarization-accurate/`.
 
 use std::path::Path;
 use std::time::Instant;
@@ -26,26 +29,36 @@ pub const MODELS_RESOURCE_DIR: &str = "resources/diarization-accurate";
 /// Where the engine runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Device {
-    /// The first Nvidia graphics card (what the app uses).
-    GraphicsCard,
+    /// The first Nvidia card, through CUDA (bundled safetensors weights).
+    Cuda,
+    /// A DirectX 12 chip through DirectML (downloaded ONNX models).
+    DirectMl { adapter: u32 },
     /// The processor (tests only: about real time on 4 cores).
     #[cfg_attr(not(test), allow(dead_code))]
     Processor,
 }
 
 impl Device {
-    fn mode(self) -> ExecutionMode {
+    pub fn mode(self) -> ExecutionMode {
         match self {
-            Device::GraphicsCard => ExecutionMode::Cuda,
+            Device::Cuda => ExecutionMode::Cuda,
+            Device::DirectMl { adapter } => ExecutionMode::DirectMl { adapter },
             Device::Processor => ExecutionMode::Cpu,
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            Device::GraphicsCard => "Accurate (speakrs, graphics card)",
+            Device::Cuda => "Accurate (speakrs, CUDA)",
+            Device::DirectMl { .. } => "Accurate (speakrs, DirectML)",
             Device::Processor => "Accurate (speakrs, processor)",
         }
+    }
+
+    /// Whether the models are the downloaded ONNX files rather than the
+    /// bundled weights.
+    pub fn uses_onnx_models(self) -> bool {
+        matches!(self, Device::DirectMl { .. })
     }
 }
 
@@ -72,6 +85,28 @@ pub fn diarize(models_dir: &Path, audio: &[f32], device: Device) -> Result<Vec<S
 mod tests {
     use super::*;
     use crate::diarization::turns::{count_speakers, read_test_wav};
+
+    #[test]
+    fn devices_map_to_speakrs_modes() {
+        assert_eq!(Device::Cuda.mode(), ExecutionMode::Cuda);
+        assert_eq!(
+            Device::DirectMl { adapter: 1 }.mode(),
+            ExecutionMode::DirectMl { adapter: 1 }
+        );
+        assert_eq!(Device::Processor.mode(), ExecutionMode::Cpu);
+        assert!(Device::DirectMl { adapter: 0 }.uses_onnx_models());
+        assert!(!Device::Cuda.uses_onnx_models());
+    }
+
+    /// Off Windows the build has no DirectML backend: asking for it is an
+    /// error the caller turns into Fast, never a panic.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn directml_without_the_backend_is_an_error() {
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join(MODELS_RESOURCE_DIR);
+        let error = diarize(&bundled, &[0.0; 16_000], Device::DirectMl { adapter: 0 }).unwrap_err();
+        assert!(error.to_string().contains("directml"), "{error}");
+    }
 
     #[test]
     fn missing_models_are_an_error_not_a_panic() {

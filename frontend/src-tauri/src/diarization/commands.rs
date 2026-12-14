@@ -5,36 +5,70 @@ use log::info;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
 
+use super::device::{self, Accelerator};
 use super::gpu::{self, GpuStatus};
+use super::{directml_models, directml_models_dir};
 use crate::state::AppState;
 
 /// The speaker engines this machine offers, for the Import and Enhance dialogs.
-/// Fast always works; Accurate needs a ready Nvidia card.
+/// Fast always works; Accurate needs a graphics chip ([`device`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeakerEngines {
     pub accurate_available: bool,
     /// One line to show next to the Accurate choice.
     pub accurate_note: String,
+    /// Where Accurate runs, when it can.
+    pub accelerator: Option<Accelerator>,
+    /// What the Nvidia driver said (kept for the page and the smoke test).
     pub gpu: GpuStatus,
 }
 
 impl SpeakerEngines {
-    pub fn for_status(status: GpuStatus) -> Self {
-        Self {
-            accurate_available: status.is_ready(),
-            accurate_note: status.note(),
-            gpu: status,
+    /// `download_mb` is what DirectML still has to download (0 when ready).
+    pub fn new(chosen: Result<Accelerator, String>, gpu: GpuStatus, download_mb: u64) -> Self {
+        match chosen {
+            Ok(accelerator) => {
+                let mut note = accelerator.note();
+                if matches!(accelerator, Accelerator::DirectMl { .. }) && download_mb > 0 {
+                    note.push_str(&format!(". First use downloads {download_mb} MB"));
+                }
+                Self {
+                    accurate_available: true,
+                    accurate_note: note,
+                    accelerator: Some(accelerator),
+                    gpu,
+                }
+            }
+            Err(_) => Self {
+                accurate_available: false,
+                accurate_note: device::UNAVAILABLE_NOTE.to_string(),
+                accelerator: None,
+                gpu,
+            },
         }
     }
 }
 
-/// Asks the Nvidia driver once (on a blocking thread) which engines can run.
+/// Asks the Nvidia driver and DXGI once (on a blocking thread) which engines
+/// can run.
 #[tauri::command]
-pub async fn get_speaker_engines_command() -> Result<SpeakerEngines, String> {
-    tokio::task::spawn_blocking(|| SpeakerEngines::for_status(gpu::status().clone()))
-        .await
-        .map_err(|e| format!("Could not check the graphics card: {}", e))
+pub async fn get_speaker_engines_command<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<SpeakerEngines, String> {
+    let models = directml_models_dir(&app).ok();
+    tokio::task::spawn_blocking(move || {
+        let download_mb = models
+            .map(|dir| directml_models::missing_bytes(&dir).div_ceil(1024 * 1024))
+            .unwrap_or(0);
+        SpeakerEngines::new(
+            device::accelerator().clone(),
+            gpu::status().clone(),
+            download_mb,
+        )
+    })
+    .await
+    .map_err(|e| format!("Could not check the graphics chip: {}", e))
 }
 
 /// Longest speaker name accepted, in characters.
@@ -136,17 +170,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn engines_offer_accurate_only_with_a_ready_card() {
-        let none = SpeakerEngines::for_status(GpuStatus::NoCard);
+    fn engines_offer_accurate_only_with_a_graphics_chip() {
+        let none = SpeakerEngines::new(Err("none".into()), GpuStatus::NoCard, 118);
         assert!(!none.accurate_available);
-        assert_eq!(none.accurate_note, "Needs an Nvidia RTX graphics card");
-        let ready =
-            SpeakerEngines::for_status(gpu::judge("NVIDIA GeForce RTX 5070", (12, 0), 12 << 30));
+        assert_eq!(none.accurate_note, device::UNAVAILABLE_NOTE);
+        assert_eq!(none.accelerator, None);
+
+        let rtx = gpu::judge("NVIDIA GeForce RTX 5070", (12, 0), 12 << 30);
+        let cuda = Accelerator::Cuda {
+            name: "NVIDIA GeForce RTX 5070".into(),
+        };
+        let ready = SpeakerEngines::new(Ok(cuda), rtx, 118);
         assert!(ready.accurate_available);
         assert_eq!(ready.accurate_note, "Uses your NVIDIA GeForce RTX 5070");
         let json = serde_json::to_value(&ready).unwrap();
         assert_eq!(json["accurateAvailable"], true);
         assert_eq!(json["gpu"]["state"], "ready");
+        assert_eq!(json["accelerator"]["kind"], "cuda");
+    }
+
+    #[test]
+    fn directml_mentions_the_first_download_until_it_is_done() {
+        let intel = Accelerator::DirectMl {
+            adapter: 0,
+            name: "Intel(R) Graphics".into(),
+        };
+        let first = SpeakerEngines::new(Ok(intel.clone()), GpuStatus::NoCard, 118);
+        assert!(first.accurate_available);
+        assert_eq!(
+            first.accurate_note,
+            "Uses your Intel(R) Graphics (DirectML). First use downloads 118 MB"
+        );
+        let later = SpeakerEngines::new(Ok(intel), GpuStatus::NoCard, 0);
+        assert_eq!(
+            later.accurate_note,
+            "Uses your Intel(R) Graphics (DirectML)"
+        );
+        assert_eq!(
+            serde_json::to_value(&later).unwrap()["accelerator"]["kind"],
+            "directml"
+        );
     }
 
     #[test]

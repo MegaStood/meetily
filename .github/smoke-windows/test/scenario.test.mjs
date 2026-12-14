@@ -157,7 +157,7 @@ function fakeApp(overrides = {}) {
           return { transcripts, total_count: transcripts.length, has_more: false };
         }
         case 'get_speaker_engines_command':
-          return state.speakerEngines ?? { accurateAvailable: false, accurateNote: 'Needs an Nvidia RTX graphics card', gpu: { state: 'noCard' } };
+          return state.speakerEngines ?? { accurateAvailable: false, accurateNote: 'Needs a graphics chip: an Nvidia RTX card, or any DirectX 12 chip on Windows', accelerator: null, gpu: { state: 'noCard' } };
         case 'builtin_ai_get_recommended_model':
           return 'gemma3:1b';
         case 'complete_onboarding':
@@ -560,7 +560,7 @@ function conversationRows(labelOf = (voice) => `Speaker ${voice === 1 ? 1 : 2}`)
   }));
 }
 
-const fallbackWarning = { name: 'import-warning', payload: { warning: 'Fast speaker labels were used', details: 'Accurate needs an Nvidia RTX graphics card (no Nvidia graphics card found), so Fast was used.' } };
+const fallbackWarning = { name: 'import-warning', payload: { warning: 'Fast speaker labels were used', details: 'Accurate needs a graphics chip (no Nvidia graphics card found; no DirectX 12 graphics chip found), so Fast was used.' } };
 /** Events of the main import, then of the speaker import (which warns `speakerEvents`). */
 const eventsWith = (...speakerEvents) => [
   [{ name: 'import-progress', payload: { stage: 'vad' } }],
@@ -582,9 +582,9 @@ test('the speaker trial imports the conversation with labels on and checks both 
   assert.equal(imports[0].speakerLabels, undefined, 'the main import leaves speaker labels off');
   assert.equal(imports[1].speakerLabels, true);
   assert.equal(imports[1].speakerEngine, 'accurate', 'asks for Accurate to try the fallback');
-  assert.equal(speakerCheck(report, 'Accurate speaker labels are offered only with an Nvidia card').status, 'pass');
-  assert.match(speakerCheck(report, 'Accurate speaker labels are offered only with an Nvidia card').detail, /greyed out: "Needs an Nvidia RTX graphics card"/);
-  const fallback = speakerCheck(report, 'Accurate without an Nvidia card falls back to Fast and says so');
+  assert.equal(speakerCheck(report, 'Accurate speaker labels are offered only with a graphics chip').status, 'pass');
+  assert.match(speakerCheck(report, 'Accurate speaker labels are offered only with a graphics chip').detail, /greyed out: "Needs a graphics chip/);
+  const fallback = speakerCheck(report, 'Accurate without a graphics chip falls back to Fast and says so');
   assert.equal(fallback.status, 'pass');
   assert.match(fallback.detail, /^Fast speaker labels were used: Accurate needs/);
   assert.equal(imports[1].sourcePath, 'C:\\smoke\\two-voices.wav');
@@ -646,12 +646,12 @@ test('a missing fallback warning fails the run; a ready card skips that check', 
     { transcriptsOf: (title) => (title.endsWith(', speakers') ? conversationRows() : null) },
     { speakerTrial },
   );
-  assert.deepEqual(failedNames(silent.report), ['Accurate without an Nvidia card falls back to Fast and says so']);
-  assert.match(speakerCheck(silent.report, 'Accurate without an Nvidia card falls back to Fast and says so').detail, /no fallback warning; warnings: none/);
+  assert.deepEqual(failedNames(silent.report), ['Accurate without a graphics chip falls back to Fast and says so']);
+  assert.match(speakerCheck(silent.report, 'Accurate without a graphics chip falls back to Fast and says so').detail, /no fallback warning; warnings: none/);
 
   const rtx = await runWith(
     {
-      speakerEngines: { accurateAvailable: true, accurateNote: 'Uses your RTX 5080', gpu: { state: 'ready', name: 'RTX 5080' } },
+      speakerEngines: { accurateAvailable: true, accurateNote: 'Uses your RTX 5080', accelerator: { kind: 'cuda', name: 'RTX 5080' }, gpu: { state: 'ready', name: 'RTX 5080' } },
       transcriptsOf: (title) => (title.endsWith(', speakers') ? conversationRows() : null),
     },
     { speakerTrial },

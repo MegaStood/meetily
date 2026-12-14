@@ -1,35 +1,42 @@
 //! Speaker diarization: finding who spoke when, so transcript rows can be
 //! labelled "Speaker 1", "Speaker 2", ...
 //!
-//! Two engines, both offline with bundled models:
+//! Two engines, both offline:
 //! - [`fast`] (polyvoice, the default): about a minute per hour of audio on
-//!   the processor.
-//! - [`accurate`] (speakrs): fewer mistakes, but only on an Nvidia RTX
-//!   graphics card ([`gpu`]). If it cannot run or fails, the job falls back
-//!   to Fast and says so, so a transcript is never lost to it.
+//!   the processor, bundled models.
+//! - [`accurate`] (speakrs): fewer mistakes, but only on a graphics chip
+//!   ([`device`]): an Nvidia RTX card through CUDA, or any DirectX 12 chip on
+//!   Windows through DirectML ([`directml`], models downloaded on first use by
+//!   [`directml_models`]). If it cannot run or fails, the job falls back to
+//!   Fast and says so, so a transcript is never lost to it.
 //!
-//! The pure parts live in [`turns`] (numbering, logging) and [`choose`]; how
-//! turns shape the pieces sent to the speech model is in
+//! The pure parts live in [`turns`] (numbering, logging), [`choose`] and the
+//! device pickers; how turns shape the pieces sent to the speech model is in
 //! `memo_core::speakers`.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 use log::warn;
 use memo_core::speakers::SpeakerTurn;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
+use tokio_util::sync::CancellationToken;
 
 pub mod accurate;
 pub mod commands;
+pub mod device;
+pub mod directml;
+pub mod directml_models;
 pub mod fast;
 pub mod gpu;
 pub mod turns;
 
 pub use turns::{count_speakers, describe_turns, to_turns};
 
-use gpu::GpuStatus;
+use accurate::Device;
+use device::Accelerator;
 
 /// Sample rate the diarizers expect (the same as every engine in the app).
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -59,42 +66,51 @@ impl SpeakerEngine {
 pub fn speakers_message(engine: SpeakerEngine) -> &'static str {
     match engine {
         SpeakerEngine::Fast => "Finding who spoke when...",
-        SpeakerEngine::Accurate => "Finding who spoke when (graphics card)...",
+        SpeakerEngine::Accurate => "Finding who spoke when (graphics chip)...",
     }
 }
 
-/// Which engine actually runs, and why it is not the one asked for.
+/// Which engine actually runs, where, and why it is not the one asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     pub engine: SpeakerEngine,
+    /// Set exactly when Accurate runs.
+    pub accelerator: Option<Accelerator>,
     pub fallback: Option<String>,
 }
 
-/// Decides which engine runs. `gpu` is only looked at for Accurate.
-pub fn choose(wanted: SpeakerEngine, gpu: impl FnOnce() -> GpuStatus) -> Choice {
+/// Decides which engine runs. `accelerator` is only looked at for Accurate.
+pub fn choose(
+    wanted: SpeakerEngine,
+    accelerator: impl FnOnce() -> Result<Accelerator, String>,
+) -> Choice {
+    let fast = |fallback| Choice {
+        engine: SpeakerEngine::Fast,
+        accelerator: None,
+        fallback,
+    };
     match wanted {
-        SpeakerEngine::Fast => Choice {
-            engine: SpeakerEngine::Fast,
-            fallback: None,
+        SpeakerEngine::Fast => fast(None),
+        SpeakerEngine::Accurate => match accelerator() {
+            Ok(found) => Choice {
+                engine: SpeakerEngine::Accurate,
+                accelerator: Some(found),
+                fallback: None,
+            },
+            Err(why) => fast(Some(format!(
+                "Accurate needs a graphics chip ({why}), so Fast was used."
+            ))),
         },
-        SpeakerEngine::Accurate => {
-            let status = gpu();
-            if status.is_ready() {
-                Choice {
-                    engine: SpeakerEngine::Accurate,
-                    fallback: None,
-                }
-            } else {
-                Choice {
-                    engine: SpeakerEngine::Fast,
-                    fallback: Some(format!(
-                        "Accurate needs an Nvidia RTX graphics card ({}), so Fast was used.",
-                        status.describe()
-                    )),
-                }
-            }
-        }
     }
+}
+
+/// The warning when Accurate was chosen but failed while running.
+pub fn failure_message(accelerator: &Accelerator, error: &str) -> String {
+    let place = match accelerator {
+        Accelerator::Cuda { .. } => "the graphics card".to_string(),
+        Accelerator::DirectMl { name, .. } => format!("your {name} (DirectML)"),
+    };
+    format!("Accurate speaker labels failed on {place}, so Fast was used. {error}")
 }
 
 /// What a search for speakers gives back to a transcription job.
@@ -115,21 +131,99 @@ fn resource_dir<R: Runtime>(app: &AppHandle<R>, relative: &str) -> Result<PathBu
         .map_err(|e| anyhow!("Speaker models folder not found: {}", e))
 }
 
-/// Finds who spoke when, with `wanted` if it can run here, on a blocking
-/// thread. Failure is not fatal for a transcription job: the caller gets the
-/// error and carries on without labels.
+/// Folder of the DirectML models: below the app's models folder, like the
+/// other downloaded models.
+pub fn directml_models_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf> {
+    let data = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| anyhow!("No app data folder for the speaker models: {}", e))?;
+    Ok(directml_models::models_dir(&data.join("models")))
+}
+
+/// The models and device for Accurate, downloading the DirectML models first
+/// if they are missing. `report` gets progress lines for the person.
+async fn prepare_accurate<R: Runtime>(
+    app: &AppHandle<R>,
+    accelerator: &Accelerator,
+    report: &(dyn Fn(&str) + Send + Sync),
+) -> Result<(PathBuf, Device), String> {
+    match accelerator {
+        Accelerator::Cuda { .. } => resource_dir(app, accurate::MODELS_RESOURCE_DIR)
+            .map(|dir| (dir, Device::Cuda))
+            .map_err(|e| e.to_string()),
+        Accelerator::DirectMl { adapter, .. } => {
+            crate::onnx_runtime::environment().map_err(|e| e.to_string())?;
+            let dir = directml_models_dir(app).map_err(|e| e.to_string())?;
+            download_directml_models(&dir, report).await.map_err(|e| {
+                format!("The speaker models for DirectML could not be downloaded: {e}")
+            })?;
+            Ok((dir, Device::DirectMl { adapter: *adapter }))
+        }
+    }
+}
+
+async fn download_directml_models(
+    dir: &Path,
+    report: &(dyn Fn(&str) + Send + Sync),
+) -> Result<(), directml_models::DownloadError> {
+    if directml_models::missing_bytes(dir) == 0 {
+        return Ok(());
+    }
+    let size_mb = directml_models::total_bytes() / (1024 * 1024);
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| directml_models::DownloadError::Network {
+            filename: "speaker models".to_string(),
+            message: e.to_string(),
+        })?;
+    let mut on_progress = |percent: u8| {
+        report(&format!(
+            "Downloading the Accurate speaker models ({size_mb} MB, first use only): {percent}%"
+        ))
+    };
+    directml_models::ensure(&client, dir, &CancellationToken::new(), &mut on_progress).await
+}
+
+/// Finds who spoke when, with `wanted` if it can run here. Failure is not
+/// fatal for a transcription job: the caller gets the error and carries on
+/// without labels. `report` gets progress lines (model download) for the
+/// person.
 pub async fn find_speakers<R: Runtime>(
     app: &AppHandle<R>,
     audio: Vec<f32>,
     wanted: SpeakerEngine,
+    report: &(dyn Fn(&str) + Send + Sync),
 ) -> SpeakerSearch {
     let fast_dir = resource_dir(app, fast::MODELS_RESOURCE_DIR);
-    let accurate_dir = resource_dir(app, accurate::MODELS_RESOURCE_DIR);
+    let choice =
+        tokio::task::spawn_blocking(move || choose(wanted, || device::accelerator().clone()))
+            .await
+            .unwrap_or_else(|e| Choice {
+                engine: SpeakerEngine::Fast,
+                accelerator: None,
+                fallback: Some(format!(
+                    "The graphics chip could not be checked ({e}), so Fast was used."
+                )),
+            });
+    let accurate = match &choice.accelerator {
+        Some(accelerator) => Some((
+            accelerator.clone(),
+            prepare_accurate(app, accelerator, report).await,
+        )),
+        None => None,
+    };
+    if accurate.is_some() {
+        report(speakers_message(SpeakerEngine::Accurate));
+    }
     let joined = tokio::task::spawn_blocking(move || {
-        let choice = choose(wanted, || gpu::status().clone());
         let mut fallback = choice.fallback;
-        if choice.engine == SpeakerEngine::Accurate {
-            match run_accurate(accurate_dir, &audio) {
+        if let Some((accelerator, prepared)) = accurate {
+            let ran = prepared.and_then(|(dir, device)| {
+                run_accurate(&dir, &audio, device).map_err(|e| e.to_string())
+            });
+            match ran {
                 Ok(turns) => {
                     return SpeakerSearch {
                         turns: Ok(turns),
@@ -138,11 +232,12 @@ pub async fn find_speakers<R: Runtime>(
                     }
                 }
                 Err(e) => {
-                    warn!("Accurate speaker labels failed, using Fast: {}", e);
-                    fallback = Some(format!(
-                        "Accurate speaker labels failed on the graphics card, so Fast was used. {}",
+                    warn!(
+                        "Accurate speaker labels failed on {}, using Fast: {}",
+                        accelerator.describe(),
                         e
-                    ));
+                    );
+                    fallback = Some(failure_message(&accelerator, &e));
                 }
             }
         }
@@ -163,22 +258,28 @@ pub async fn find_speakers<R: Runtime>(
     })
 }
 
-/// Runs Accurate on the graphics card, turning a panic in the CUDA bindings
-/// into an error so Fast can take over.
-fn run_accurate(dir: Result<PathBuf>, audio: &[f32]) -> Result<Vec<SpeakerTurn>> {
-    let dir = dir?;
-    catch_unwind(AssertUnwindSafe(|| {
-        accurate::diarize(&dir, audio, accurate::Device::GraphicsCard)
-    }))
-    .unwrap_or_else(|_| Err(anyhow!("the graphics-card engine stopped unexpectedly")))
+/// Runs Accurate, turning a panic in the GPU bindings into an error so Fast
+/// can take over.
+fn run_accurate(dir: &Path, audio: &[f32], device: Device) -> Result<Vec<SpeakerTurn>> {
+    catch_unwind(AssertUnwindSafe(|| accurate::diarize(dir, audio, device)))
+        .unwrap_or_else(|_| Err(anyhow!("the graphics engine stopped unexpectedly")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn ready() -> GpuStatus {
-        gpu::judge("NVIDIA GeForce RTX 5080", (12, 0), 16 << 30)
+    fn cuda() -> Result<Accelerator, String> {
+        Ok(Accelerator::Cuda {
+            name: "NVIDIA GeForce RTX 5080".to_string(),
+        })
+    }
+
+    fn intel() -> Accelerator {
+        Accelerator::DirectMl {
+            adapter: 0,
+            name: "Intel(R) Graphics".to_string(),
+        }
     }
 
     #[test]
@@ -218,48 +319,57 @@ mod tests {
     }
 
     #[test]
-    fn fast_never_asks_for_the_graphics_card() {
+    fn fast_never_asks_for_the_graphics_chip() {
         let choice = choose(SpeakerEngine::Fast, || panic!("not asked"));
         assert_eq!(
             choice,
             Choice {
                 engine: SpeakerEngine::Fast,
+                accelerator: None,
                 fallback: None
             }
         );
     }
 
     #[test]
-    fn accurate_runs_on_a_ready_card() {
-        let choice = choose(SpeakerEngine::Accurate, ready);
-        assert_eq!(choice.engine, SpeakerEngine::Accurate);
-        assert_eq!(choice.fallback, None);
+    fn accurate_runs_on_the_chosen_device() {
+        let on_cuda = choose(SpeakerEngine::Accurate, cuda);
+        assert_eq!(on_cuda.engine, SpeakerEngine::Accurate);
+        assert_eq!(on_cuda.accelerator, cuda().ok());
+        assert_eq!(on_cuda.fallback, None);
+        let on_intel = choose(SpeakerEngine::Accurate, || Ok(intel()));
+        assert_eq!(on_intel.accelerator, Some(intel()));
     }
 
     #[test]
-    fn accurate_without_a_card_falls_back_to_fast_with_the_reason() {
-        let choice = choose(SpeakerEngine::Accurate, || GpuStatus::NoCard);
+    fn accurate_without_a_chip_falls_back_to_fast_with_the_reason() {
+        let choice = choose(SpeakerEngine::Accurate, || {
+            Err("no Nvidia graphics card found; no DirectX 12 graphics chip found".to_string())
+        });
         assert_eq!(choice.engine, SpeakerEngine::Fast);
+        assert_eq!(choice.accelerator, None);
         assert_eq!(
             choice.fallback.as_deref(),
-            Some("Accurate needs an Nvidia RTX graphics card (no Nvidia graphics card found), so Fast was used.")
+            Some("Accurate needs a graphics chip (no Nvidia graphics card found; no DirectX 12 graphics chip found), so Fast was used.")
         );
-        let old = choose(SpeakerEngine::Accurate, || {
-            gpu::judge("GTX 1080", (6, 1), 0)
-        });
-        assert_eq!(old.engine, SpeakerEngine::Fast);
-        assert!(old
-            .fallback
-            .unwrap()
-            .contains("older than the RTX 20 series"));
     }
 
     #[test]
-    fn a_failing_graphics_card_engine_is_an_error_not_a_panic() {
+    fn a_failure_names_the_chip_it_ran_on() {
+        assert_eq!(
+            failure_message(&intel(), "DirectML device removed"),
+            "Accurate speaker labels failed on your Intel(R) Graphics (DirectML), so Fast was used. DirectML device removed"
+        );
+        assert!(failure_message(&cuda().unwrap(), "x").contains("on the graphics card"));
+    }
+
+    #[test]
+    fn a_failing_graphics_engine_is_an_error_not_a_panic() {
         let missing = std::env::temp_dir().join("meetily-no-accurate-models");
         let _ = std::fs::create_dir_all(&missing);
-        let error = run_accurate(Ok(missing), &[0.0; 16_000]).unwrap_err();
-        assert!(!error.to_string().is_empty());
-        assert!(run_accurate(Err(anyhow!("no folder")), &[]).is_err());
+        for device in [Device::Cuda, Device::DirectMl { adapter: 0 }] {
+            let error = run_accurate(&missing, &[0.0; 16_000], device).unwrap_err();
+            assert!(!error.to_string().is_empty());
+        }
     }
 }

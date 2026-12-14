@@ -11,9 +11,13 @@ use std::{
 use std::os::windows::fs::MetadataExt;
 
 const WINDOWS_X64_TARGET: &str = "x86_64-pc-windows-msvc";
-const ARCHIVE_URL: &str = "https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-win-x64-1.22.0.zip";
-const ARCHIVE_SHA256: &str = "174c616efc0271194488642a72f1a514e01487da4dfe84c49296d66e40ebe0da";
-const ARCHIVE_SIZE: u64 = 72_368_545;
+/// A pinned download and the files taken from it.
+struct Archive {
+    url: &'static str,
+    size: u64,
+    sha256: &'static str,
+    artifacts: &'static [Artifact],
+}
 
 struct Artifact {
     archive_path: &'static str,
@@ -22,26 +26,61 @@ struct Artifact {
     sha256: &'static str,
 }
 
-const ARTIFACTS: [Artifact; 3] = [
-    Artifact {
-        archive_path: "onnxruntime-win-x64-1.22.0/lib/onnxruntime.dll",
-        output_name: "onnxruntime.dll",
-        size: 12_418_080,
-        sha256: "579b636403983254346a5c1d80bd28f1519cd1e284cd204f8d4ff41f8d711559",
+/// The DirectML build of ONNX Runtime 1.24.4 (the last release Microsoft
+/// ships with DirectML; ort is set to API level 24 for it) and the DirectML
+/// redistributable it was built against. CPU sessions (Parakeet, Silero VAD)
+/// run on it as before; the Accurate speaker engine uses its DirectML
+/// provider. DirectML.dll must sit next to onnxruntime.dll.
+const ARCHIVES: [Archive; 2] = [
+    Archive {
+        url: "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg",
+        size: 12_458_649,
+        sha256: "57e9f11b73437bef7a309496135d4c1f96b1a8e9ddba60013fa27bfc1d788681",
+        artifacts: &[
+            Artifact {
+                archive_path: "runtimes/win-x64/native/onnxruntime.dll",
+                output_name: "onnxruntime.dll",
+                size: 17_328_152,
+                sha256: "e7eedec6a6f26dc39dc948276a75ef6d2bee3fff944d874ceed0bbd3b97bff40",
+            },
+            Artifact {
+                archive_path: "runtimes/win-x64/native/onnxruntime_providers_shared.dll",
+                output_name: "onnxruntime_providers_shared.dll",
+                size: 22_040,
+                sha256: "265c8daf29637cb259cac8be9f08f2cd45f3883f0f0e4949cbfddd5b4cbec3b6",
+            },
+            Artifact {
+                archive_path: "LICENSE",
+                output_name: "onnxruntime-LICENSE.txt",
+                size: 1_094,
+                sha256: "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674",
+            },
+        ],
     },
-    Artifact {
-        archive_path: "onnxruntime-win-x64-1.22.0/lib/onnxruntime_providers_shared.dll",
-        output_name: "onnxruntime_providers_shared.dll",
-        size: 22_064,
-        sha256: "ba00ea1ef846c9b909c7854bc56c51051a20f9773b3e1153dda118d4b85d0b93",
-    },
-    Artifact {
-        archive_path: "onnxruntime-win-x64-1.22.0/LICENSE",
-        output_name: "onnxruntime-LICENSE.txt",
-        size: 1_094,
-        sha256: "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674",
+    Archive {
+        url: "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg",
+        size: 202_292_617,
+        sha256: "4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9",
+        artifacts: &[
+            Artifact {
+                archive_path: "bin/x64-win/DirectML.dll",
+                output_name: "DirectML.dll",
+                size: 18_527_776,
+                sha256: "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1",
+            },
+            Artifact {
+                archive_path: "LICENSE.txt",
+                output_name: "DirectML-LICENSE.txt",
+                size: 10_439,
+                sha256: "a05138e3a085ff60a44881eedfa58dccb03ecc1d7b1f6ae888418e8c2fec4b8d",
+            },
+        ],
     },
 ];
+
+fn all_artifacts() -> impl Iterator<Item = &'static Artifact> {
+    ARCHIVES.iter().flat_map(|archive| archive.artifacts.iter())
+}
 
 pub fn ensure_onnxruntime_runtime() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -127,11 +166,14 @@ pub fn ensure_onnxruntime_runtime() {
     ));
     let temporary_destination =
         destination.with_file_name(format!(".onnxruntime-{}-{}", process::id(), target));
-    let _ = fs::remove_file(&temporary_archive);
     let _ = fs::remove_dir_all(&temporary_destination);
 
-    let result = stage_runtime(&temporary_archive, &temporary_destination);
-    let _ = fs::remove_file(&temporary_archive);
+    let result = ARCHIVES.iter().try_for_each(|archive| {
+        let _ = fs::remove_file(&temporary_archive);
+        let staged = stage_archive(archive, &temporary_archive, &temporary_destination);
+        let _ = fs::remove_file(&temporary_archive);
+        staged
+    });
 
     if let Err(error) = result {
         let _ = fs::remove_dir_all(&temporary_destination);
@@ -155,20 +197,20 @@ pub fn ensure_onnxruntime_runtime() {
     );
 }
 
-fn stage_runtime(archive_path: &Path, destination: &Path) -> Result<(), String> {
-    download_archive(archive_path)?;
-    verify_file(archive_path, ARCHIVE_URL, ARCHIVE_SIZE, ARCHIVE_SHA256)?;
+fn stage_archive(archive: &Archive, archive_path: &Path, destination: &Path) -> Result<(), String> {
+    download_archive(archive, archive_path)?;
+    verify_file(archive_path, archive.url, archive.size, archive.sha256)?;
 
     fs::create_dir_all(destination)
         .map_err(|error| format!("failed to create {}: {error}", destination.display()))?;
 
     let archive_file = File::open(archive_path)
         .map_err(|error| format!("failed to open {}: {error}", archive_path.display()))?;
-    let mut archive = zip::ZipArchive::new(archive_file)
+    let mut zip = zip::ZipArchive::new(archive_file)
         .map_err(|error| format!("failed to read ONNX Runtime archive: {error}"))?;
 
-    for artifact in ARTIFACTS {
-        let mut source = archive.by_name(artifact.archive_path).map_err(|error| {
+    for artifact in archive.artifacts {
+        let mut source = zip.by_name(artifact.archive_path).map_err(|error| {
             format!(
                 "missing {} in ONNX Runtime archive: {error}",
                 artifact.archive_path
@@ -190,20 +232,20 @@ fn stage_runtime(archive_path: &Path, destination: &Path) -> Result<(), String> 
     Ok(())
 }
 
-fn download_archive(destination: &Path) -> Result<(), String> {
+fn download_archive(archive: &Archive, destination: &Path) -> Result<(), String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(600))
         .build()
         .map_err(|error| format!("failed to create download client: {error}"))?;
     let mut response = client
-        .get(ARCHIVE_URL)
+        .get(archive.url)
         .send()
         .map_err(|error| format!("failed to download ONNX Runtime: {error}"))?
         .error_for_status()
         .map_err(|error| format!("ONNX Runtime download failed: {error}"))?;
     let mut file = File::create(destination)
         .map_err(|error| format!("failed to create {}: {error}", destination.display()))?;
-    copy_exact(&mut response, &mut file, ARCHIVE_SIZE)
+    copy_exact(&mut response, &mut file, archive.size)
 }
 
 fn copy_exact<R: Read, W: Write>(
@@ -211,11 +253,8 @@ fn copy_exact<R: Read, W: Write>(
     destination: &mut W,
     expected_size: u64,
 ) -> Result<(), String> {
-    let copied = std::io::copy(
-        &mut source.by_ref().take(expected_size),
-        destination,
-    )
-    .map_err(|error| format!("failed to copy ONNX Runtime download: {error}"))?;
+    let copied = std::io::copy(&mut source.by_ref().take(expected_size), destination)
+        .map_err(|error| format!("failed to copy ONNX Runtime download: {error}"))?;
     if copied != expected_size {
         return Err(format!(
             "downloaded ONNX Runtime archive has size {copied}, expected {expected_size}"
@@ -285,10 +324,7 @@ fn verify_staged_runtime(destination: &Path) -> Result<(), String> {
         }
 
         let name = entry.file_name();
-        if !ARTIFACTS
-            .iter()
-            .any(|artifact| name.as_os_str() == artifact.output_name)
-        {
+        if !all_artifacts().any(|artifact| name.as_os_str() == artifact.output_name) {
             return Err(format!(
                 "runtime stage contains undeclared entry {}",
                 entry.path().display()
@@ -296,7 +332,7 @@ fn verify_staged_runtime(destination: &Path) -> Result<(), String> {
         }
     }
 
-    for artifact in ARTIFACTS {
+    for artifact in all_artifacts() {
         verify_file(
             &destination.join(artifact.output_name),
             artifact.output_name,

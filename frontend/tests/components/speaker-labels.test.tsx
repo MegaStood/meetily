@@ -36,7 +36,7 @@ test('with Standard splitting the note says Smart pauses is used instead', () =>
 
 const noCard = {
   accurateAvailable: false,
-  accurateNote: 'Needs an Nvidia RTX graphics card',
+  accurateNote: 'Needs a graphics chip: an Nvidia RTX card, or any DirectX 12 chip on Windows',
   gpu: { state: 'noCard' as const },
 };
 const rtx = {
@@ -57,7 +57,7 @@ test('without a card Accurate is greyed out with the reason', () => {
   expect(fast.props.checked).toBe(true);
   expect(fast.props.disabled).toBe(false);
   expect(accurate.props.disabled).toBe(true);
-  expect(JSON.stringify(renderer.toJSON())).toContain('Needs an Nvidia RTX graphics card');
+  expect(JSON.stringify(renderer.toJSON())).toContain('Needs a graphics chip');
 });
 
 test('with a card Accurate can be picked and names the card', () => {
@@ -77,5 +77,5 @@ test('the engine choice is hidden while labels are off, and waits for the check'
   expect(radios(off)).toHaveLength(0);
   const checking = render(<SpeakerLabelsField checked={true} onChange={() => {}} engine="fast" onEngineChange={() => {}} engines={null} />);
   expect(radios(checking)[1].props.disabled).toBe(true);
-  expect(JSON.stringify(checking.toJSON())).toContain('Checking for an Nvidia graphics card');
+  expect(JSON.stringify(checking.toJSON())).toContain('Checking for a graphics chip');
 });

@@ -14,6 +14,7 @@ import {
 const ready: SpeakerEnginesInfo = {
   accurateAvailable: true,
   accurateNote: 'Uses your NVIDIA GeForce RTX 5080',
+  accelerator: { kind: 'cuda', name: 'NVIDIA GeForce RTX 5080' },
   gpu: { state: 'ready', name: 'NVIDIA GeForce RTX 5080', capability: '12.0', memoryMb: 16384 },
 };
 
@@ -52,6 +53,18 @@ test('replies from the native side are checked', () => {
   expect(toSpeakerEnginesInfo(null)).toEqual(NO_ACCURATE_ENGINE);
   expect(toSpeakerEnginesInfo({ accurateAvailable: 'yes' })).toEqual(NO_ACCURATE_ENGINE);
   expect(toSpeakerEnginesInfo({ accurateAvailable: false, accurateNote: 'x' }).gpu).toEqual({ state: 'noCard' });
+  expect(toSpeakerEnginesInfo({ accurateAvailable: false, accurateNote: 'x' }).accelerator).toBeNull();
+});
+
+test('a DirectML chip without an Nvidia card offers Accurate', () => {
+  const intel = toSpeakerEnginesInfo({
+    accurateAvailable: true,
+    accurateNote: 'Uses your Intel(R) Graphics (DirectML)',
+    accelerator: { kind: 'directml', adapter: 0, name: 'Intel(R) Graphics' },
+    gpu: { state: 'noCard' },
+  });
+  expect(intel.accelerator).toEqual({ kind: 'directml', adapter: 0, name: 'Intel(R) Graphics' });
+  expect(effectiveSpeakerEngine('accurate', intel)).toBe('accurate');
 });
 
 test('the machine is asked once, and a failure means Fast only', async () => {

@@ -571,7 +571,9 @@ async fn run_import<R: Runtime>(
     // quietest point (hard cuts at arbitrary positions lose words).
     let (turns, audio_samples) = if let (Some(engine), false) = (speakers, speech_segments.is_empty()) {
         emit_progress(&app, "speakers", 29, speakers_message(engine));
-        let search = crate::diarization::find_speakers(&app, audio_samples, engine).await;
+        let report_app = app.clone();
+        let report = move |line: &str| emit_progress(&report_app, "speakers", 29, line);
+        let search = crate::diarization::find_speakers(&app, audio_samples, engine, &report).await;
         if let Some(reason) = &search.fallback {
             warn!("Speaker engine: {}", reason);
             let _ = app.emit(

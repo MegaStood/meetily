@@ -3,8 +3,9 @@
  *
  * - Fast (polyvoice): the default, runs on any processor.
  * - Accurate (speakrs): fewer mistakes, offered only when the native side
- *   finds an Nvidia RTX graphics card (`get_speaker_engines_command`,
- *   `frontend/src-tauri/src/diarization/gpu.rs`). Without one it is shown
+ *   finds a graphics chip: an Nvidia RTX card (CUDA), or any DirectX 12 chip
+ *   on Windows (DirectML) (`get_speaker_engines_command`,
+ *   `frontend/src-tauri/src/diarization/device.rs`). Without one it is shown
  *   greyed out with the reason.
  *
  * Pure helpers plus a cached lookup; the native side checks again and falls
@@ -22,17 +23,25 @@ export type GpuStatus =
   | { state: 'noCard' }
   | { state: 'failed'; reason: string };
 
+/** Where Accurate runs. */
+export type Accelerator =
+  | { kind: 'cuda'; name: string }
+  | { kind: 'directml'; adapter: number; name: string };
+
 export interface SpeakerEnginesInfo {
   accurateAvailable: boolean;
   /** One line to show under the Accurate choice. */
   accurateNote: string;
+  /** Set when Accurate can run (absent from older native builds). */
+  accelerator?: Accelerator | null;
   gpu: GpuStatus;
 }
 
 /** Used when the native side cannot be asked: Accurate stays off. */
 export const NO_ACCURATE_ENGINE: SpeakerEnginesInfo = {
   accurateAvailable: false,
-  accurateNote: 'Needs an Nvidia RTX graphics card',
+  accurateNote: 'Needs a graphics chip: an Nvidia RTX card, or any DirectX 12 chip on Windows',
+  accelerator: null,
   gpu: { state: 'noCard' },
 };
 
@@ -44,7 +53,7 @@ export interface SpeakerEngineChoice {
 
 export const SPEAKER_ENGINE_CHOICES: readonly SpeakerEngineChoice[] = [
   { value: 'fast', label: 'Fast', hint: 'About a minute per hour of audio, on any computer.' },
-  { value: 'accurate', label: 'Accurate', hint: 'Fewer mix-ups between speakers, on an Nvidia graphics card.' },
+  { value: 'accurate', label: 'Accurate', hint: 'Fewer mix-ups between speakers, on a graphics chip.' },
 ];
 
 function isEngine(value: unknown): value is SpeakerEngine {
@@ -101,6 +110,7 @@ export function toSpeakerEnginesInfo(reply: unknown): SpeakerEnginesInfo {
   return {
     accurateAvailable: value.accurateAvailable,
     accurateNote: value.accurateNote,
+    accelerator: value.accelerator && typeof value.accelerator === 'object' ? value.accelerator : null,
     gpu: value.gpu && typeof value.gpu === 'object' ? value.gpu : { state: 'noCard' },
   };
 }

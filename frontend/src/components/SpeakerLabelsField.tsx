@@ -27,7 +27,7 @@ interface SpeakerLabelsFieldProps {
 /**
  * The "Label speakers" switch of the import and re-transcribe dialogs, with
  * the Fast / Accurate engine choice under it. Accurate is greyed out, with
- * the reason, unless an Nvidia RTX graphics card was found.
+ * the reason, unless a graphics chip was found (Nvidia RTX, or DirectX 12 on Windows).
  */
 export function SpeakerLabelsField({
   checked,
@@ -77,7 +77,7 @@ export function SpeakerLabelsField({
               choice.value === 'accurate'
                 ? engines
                   ? engines.accurateNote
-                  : 'Checking for an Nvidia graphics card…'
+                  : 'Checking for a graphics chip…'
                 : choice.hint;
             return (
               <label

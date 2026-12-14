@@ -485,14 +485,16 @@ export async function checkSpeakerLabels(app, report, artifacts, options, timing
   const title = `${options.title}, speakers`;
   const now = timing.now ?? Date.now;
   try {
-    // Which engines does this machine offer? GitHub's machines have no Nvidia
-    // card, so Accurate must be greyed out here, and asking for it anyway
-    // must fall back to Fast with a warning: that is what this import does.
+    // Which engines does this machine offer? GitHub's machines have no
+    // graphics chip (no Nvidia card, and only Microsoft's display and
+    // software adapters for DirectML), so Accurate must be greyed out here,
+    // and asking for it anyway must fall back to Fast with a warning: that is
+    // what this import does.
     const engines = await app.invoke('get_speaker_engines_command');
     report.check(
-      'Accurate speaker labels are offered only with an Nvidia card',
-      engines && engines.accurateAvailable === (engines.gpu?.state === 'ready'),
-      `accurate ${engines?.accurateAvailable ? 'available' : 'greyed out'}: "${engines?.accurateNote}" (graphics card: ${JSON.stringify(engines?.gpu)})`,
+      'Accurate speaker labels are offered only with a graphics chip',
+      engines && engines.accurateAvailable === Boolean(engines.accelerator),
+      `accurate ${engines?.accurateAvailable ? 'available' : 'greyed out'}: "${engines?.accurateNote}" (device: ${JSON.stringify(engines?.accelerator ?? null)}; Nvidia: ${JSON.stringify(engines?.gpu)})`,
     );
     const speakerEngine = 'accurate';
     const started = now();
@@ -524,14 +526,14 @@ export async function checkSpeakerLabels(app, report, artifacts, options, timing
     if (!engines?.accurateAvailable) {
       const fellBack = outcome.warnings.some((warning) => warning.startsWith('Fast speaker labels were used'));
       report.check(
-        'Accurate without an Nvidia card falls back to Fast and says so',
+        'Accurate without a graphics chip falls back to Fast and says so',
         fellBack,
         fellBack
           ? outcome.warnings.find((warning) => warning.startsWith('Fast speaker labels were used'))
           : `no fallback warning; warnings: ${outcome.warnings.join(' / ') || 'none'}`,
       );
     } else {
-      report.note(`This machine has a ready Nvidia card: Accurate ran on ${engines.gpu?.name}.`);
+      report.note(`This machine has a graphics chip: Accurate ran on ${engines.accelerator?.name} (${engines.accelerator?.kind}).`);
     }
     const agreement = speakerAgreement(script, rows);
     report.check(
