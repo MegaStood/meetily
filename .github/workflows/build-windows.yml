@@ -22,7 +22,7 @@ on:
         description: 'Sign the build'
         required: true
         type: boolean
-        default: true
+        default: false  # fork: no signing keys
       test-signing:
         description: 'Run pre-build signing test (optional)'
         required: false
@@ -811,7 +811,8 @@ jobs:
   smoke-test:
     name: Smoke test the installers
     needs: build-windows
-    if: ${{ github.event_name == 'push' }}
+    # Also after a manual unsigned run (fork builds have no signing keys).
+    if: ${{ github.event_name == 'push' || github.event.inputs.sign-build != 'true' }}
     permissions:
       contents: read
       actions: read
