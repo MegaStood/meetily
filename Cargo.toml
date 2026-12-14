@@ -5,6 +5,8 @@ members = [
     "llama-helper",
     "memo-core"
 ]
+# Vendored dependencies are patched in below, not workspace members.
+exclude = ["vendor"]
 
 # Shared workspace settings
 [workspace.package]
@@ -56,3 +58,8 @@ opt-level = 3
 # The Accurate speaker engine (speakrs) on the processor, as the tests run it.
 [profile.dev.package.speakrs]
 opt-level = 3
+
+# Vendored crates (see their README "Meetily copy" notes): moved to ort
+# 2.0.0-rc.15 together with the app; speakrs also gains a DirectML backend.
+[patch.crates-io]
+speakrs = { path = "vendor/speakrs" }

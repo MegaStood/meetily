@@ -14,8 +14,11 @@ serde = ["dep:serde"]
 
 [dependencies]
 anyhow = "1.0.86"
-ndarray = "0.16"
-ort = "=2.0.0-rc.10"
+ndarray = "0.17"
+# Meetily: ort rc.15 (one ONNX Runtime for the whole app), API level 24 so the
+# DirectML build of ONNX Runtime 1.24 loads. No default features: the app
+# decides how ONNX Runtime is found.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "api-24"] }
 rubato = { version = "0.16.0", optional = true}
 serde = { version = "1.0.208", features = ["derive"], optional = true }
 thiserror = "2.0.4"

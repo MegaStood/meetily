@@ -4,6 +4,7 @@ pub use crate::audio_resampler::resample_pcm;
 pub use crate::errors::VadError;
 use anyhow::{bail, Context, Result};
 use ndarray::{Array1, Array2, Array3, ArrayBase, Ix1, Ix3, OwnedRepr};
+use ort::environment::Environment;
 use ort::session::{builder::GraphOptimizationLevel, Session};
 use ort::value::TensorRef;
 use std::fmt;
@@ -125,6 +126,15 @@ impl PartialEq for VadTransition {
 
 impl Eq for VadTransition {}
 
+/// Builds the model session. Kept apart because rc.15 builder errors carry the
+/// builder, which `anyhow` cannot hold; `ort::Error` can.
+fn build_session(environment: &Environment, model_bytes: &[u8]) -> ort::Result<Session> {
+    Session::builder(environment)?
+        .with_optimization_level(GraphOptimizationLevel::Level3)?
+        .with_intra_threads(4)?
+        .commit_from_memory(model_bytes)
+}
+
 impl VadSession {
     /// Create a new VAD session loading an onnx file from the specified path and using the
     /// provided config.
@@ -136,13 +146,21 @@ impl VadSession {
 
     /// Create a new VAD session loading an onnx file from memory and using the provided config.
     pub fn new_from_bytes(model_bytes: &[u8], config: VadConfig) -> Result<Self> {
+        let environment = ort::init().build()?;
+        Self::new_from_bytes_in(&environment, model_bytes, config)
+    }
+
+    /// Like [`Self::new_from_bytes`], in an ONNX Runtime environment the caller
+    /// already has (ort allows one per process).
+    pub fn new_from_bytes_in(
+        environment: &Environment,
+        model_bytes: &[u8],
+        config: VadConfig,
+    ) -> Result<Self> {
         if ![8000_usize, 16000].contains(&config.sample_rate) {
             bail!("Unsupported sample rate, use 8000 or 16000!");
         }
-        let model = Session::builder()?
-            .with_optimization_level(GraphOptimizationLevel::Level3)?
-            .with_intra_threads(4)?
-            .commit_from_memory(model_bytes)?;
+        let model = build_session(environment, model_bytes)?;
         let h_tensor = Array3::<f32>::zeros((2, 1, 64));
         let c_tensor = Array3::<f32>::zeros((2, 1, 64));
         let sample_rate_tensor = Array1::from_vec(vec![config.sample_rate as i64]);
@@ -167,11 +185,19 @@ impl VadSession {
     /// embedded within the library so this will increase binary size by 1.7M.
     #[cfg(feature = "static-model")]
     pub fn new(config: VadConfig) -> Result<Self> {
-        let model_bytes: &[u8] = include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/models/silero_vad.onnx"
-        ));
-        Self::new_from_bytes(model_bytes, config)
+        Self::new_from_bytes(Self::static_model(), config)
+    }
+
+    #[cfg(feature = "static-model")]
+    fn static_model() -> &'static [u8] {
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/models/silero_vad.onnx"))
+    }
+
+    /// Like [`Self::new`], in an ONNX Runtime environment the caller already
+    /// has (ort allows one per process).
+    #[cfg(feature = "static-model")]
+    pub fn new_in(environment: &Environment, config: VadConfig) -> Result<Self> {
+        Self::new_from_bytes_in(environment, Self::static_model(), config)
     }
 
     pub fn validate_input(&self, audio_frame: &[f32]) -> Result<()> {

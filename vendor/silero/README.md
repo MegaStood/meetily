@@ -25,3 +25,13 @@ whenever you update a snapshot file!
 
 This code is licensed under the terms of the MIT License. See LICENSE for more
 details.
+
+## Meetily copy
+
+Vendored from emotechlab/silero-rs at 26a6460. Changes, all for moving Meetily
+to `ort` 2.0.0-rc.15 (one ONNX Runtime shared with speakrs):
+
+- `ort` =2.0.0-rc.15 without default features, API level 24; `ndarray` 0.17.
+- `VadSession::new_in` / `new_from_bytes_in` build the session in an
+  environment the caller already has; rc.15 allows one environment per process.
+- Tests, scripts and the example were left out of the copy.

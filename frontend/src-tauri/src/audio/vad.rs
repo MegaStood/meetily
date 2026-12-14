@@ -72,7 +72,7 @@ impl ContinuousVadProcessor {
     }
 
     pub fn with_tuning(input_sample_rate: u32, tuning: VadTuning) -> Result<Self> {
-        crate::ensure_onnx_runtime_available()?;
+        let environment = crate::onnx_runtime::environment()?;
         let redemption_time_ms = tuning.redemption_time_ms;
 
         // Use STRICT settings to prevent silence from reaching Whisper
@@ -102,7 +102,7 @@ impl ContinuousVadProcessor {
         debug!("Creating VAD session with: sample_rate={}Hz, redemption={}ms, min_speech={}ms, input_rate={}Hz",
                VAD_SAMPLE_RATE, redemption_time_ms, 250, input_sample_rate);
 
-        let session = VadSession::new(config)
+        let session = VadSession::new_in(&environment, config)
             .map_err(|e| anyhow!("Failed to create VAD session: {:?}", e))?;
 
         // VAD uses 30ms chunks at 16kHz (480 samples)
