@@ -484,7 +484,7 @@ compile_error!(
 
 #[cfg(all(
     feature = "load-dynamic",
-    not(any(feature = "cpu", feature = "migraphx"))
+    not(any(feature = "cpu", feature = "_ort-gpu"))
 ))]
 compile_error!(
     "the `load-dynamic` feature loads ONNX Runtime at run time and only applies to the `cpu` and \

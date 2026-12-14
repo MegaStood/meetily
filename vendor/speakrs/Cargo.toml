@@ -54,6 +54,7 @@ features = [
     "cuda-sm90",
     "cuda-sm120",
     "migraphx",
+    "directml",
     "load-dynamic",
     "_metrics",
 ]
@@ -132,8 +133,17 @@ load-dynamic = [
     "dep:libloading",
 ]
 migraphx = [
-    "_ort",
+    "_ort-gpu",
     "ort/migraphx",
+]
+# Meetily patch: any DirectX 12 GPU on Windows through ONNX Runtime's DirectML
+directml = [
+    "_ort-gpu",
+    "ort/directml",
+]
+# Meetily patch: the ONNX Runtime GPU backend shared by `migraphx` and `directml`
+_ort-gpu = [
+    "_ort",
     "_backend",
 ]
 online = ["hf-fetch/online"]
@@ -212,8 +222,11 @@ version = "0.10.0"
 default-features = false
 
 [dependencies.ort]
-version = "2.0.0-rc.15"
-features = ["ndarray"]
+version = "=2.0.0-rc.15"
+# Meetily patch: no default features (they pin ONNX Runtime API 31 and download
+# binaries); API 24 so the DirectML build of ONNX Runtime 1.24 loads
+default-features = false
+features = ["std", "ndarray", "tracing", "api-24"]
 optional = true
 
 [dependencies.rayon]

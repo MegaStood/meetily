@@ -523,3 +523,21 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, model downloads, fixture
 - [pyannote-audio](https://github.com/pyannote/pyannote-audio) - Python reference implementation
 - [pyannote community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) - VBx + PLDA pipeline
 - [SpeakerKit](https://github.com/argmaxinc/WhisperKit) - Swift reference (same VBx architecture)
+
+## Meetily copy
+
+Vendored from speakrs 0.8.1 (crates.io) and patched in Meetily's repository
+(`[patch.crates-io]` in the workspace `Cargo.toml`). Kept small so it can be
+offered upstream:
+
+- New `directml` feature and `ExecutionMode::DirectMl { adapter }`: the ONNX
+  Runtime backend that `migraphx` already has, with ONNX Runtime's DirectML
+  execution provider on the DXGI adapter `adapter`. Sessions turn off memory
+  patterns and parallel execution, as DirectML requires; the existing
+  per-session lock keeps one `Run` per session at a time. It loads the same
+  ONNX files as MIGraphX and uses the same 1 s segmentation step.
+- The gates that `migraphx` used for the shared ONNX Runtime code now use an
+  internal `_ort-gpu` feature, enabled by both `migraphx` and `directml`.
+- `ort` is `=2.0.0-rc.15` without default features and at API level 24, so the
+  DirectML build of ONNX Runtime 1.24 (the last one Microsoft ships) loads.
+  Upstream would rather keep `ort`'s defaults behind a feature.

@@ -1,44 +1,44 @@
 //! ONNX Runtime process setup, execution providers, and shared sessions
 
 #[cfg(all(
-    feature = "migraphx",
+    feature = "_ort-gpu",
     feature = "load-dynamic",
     not(target_arch = "wasm32")
 ))]
 use std::ffi::CStr;
 #[cfg(all(
-    feature = "migraphx",
+    feature = "_ort-gpu",
     feature = "load-dynamic",
     not(target_arch = "wasm32")
 ))]
 use std::path::Path;
 use std::path::PathBuf;
-#[cfg(feature = "migraphx")]
+#[cfg(feature = "_ort-gpu")]
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-#[cfg(feature = "migraphx")]
+#[cfg(feature = "_ort-gpu")]
 use ort::environment::Environment;
 #[cfg(all(
-    feature = "migraphx",
+    feature = "_ort-gpu",
     feature = "load-dynamic",
     not(target_arch = "wasm32")
 ))]
 use ort::environment::EnvironmentBuilder;
 use ort::ep;
-#[cfg(feature = "migraphx")]
+#[cfg(feature = "_ort-gpu")]
 use ort::session::Session;
 use ort::session::builder::SessionBuilder;
 
-#[cfg(feature = "migraphx")]
+#[cfg(feature = "_ort-gpu")]
 use super::InferenceError;
 use super::{ExecutionMode, ModelLoadError};
 
 /// Shared ownership of one ONNX Runtime session
-#[cfg(feature = "migraphx")]
+#[cfg(feature = "_ort-gpu")]
 #[derive(Clone)]
 pub(crate) struct SharedSession(Arc<Mutex<Session>>);
 
-#[cfg(feature = "migraphx")]
+#[cfg(feature = "_ort-gpu")]
 impl SharedSession {
     pub(crate) fn new(session: Session) -> Self {
         Self(Arc::new(Mutex::new(session)))
@@ -60,6 +60,9 @@ pub(crate) enum OrtProvider {
     Cpu,
     #[cfg(feature = "migraphx")]
     MiGraphX,
+    /// DirectML on the DXGI adapter with this index
+    #[cfg(feature = "directml")]
+    DirectMl { adapter: u32 },
 }
 
 impl OrtProvider {
@@ -74,6 +77,17 @@ impl OrtProvider {
                 .with_arena_extend_strategy(ep::ArenaExtendStrategy::SameAsRequested)
                 .build()
                 .error_on_failure()])?),
+            // DirectML supports neither memory patterns nor parallel execution:
+            // https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html
+            // One thread runs a session at a time, which `SharedSession`'s lock ensures
+            #[cfg(feature = "directml")]
+            Self::DirectMl { adapter } => Ok(builder
+                .with_memory_pattern(false)?
+                .with_parallel_execution(false)?
+                .with_execution_providers([ep::DirectML::default()
+                    .with_device_id(directml_device_id(adapter))
+                    .build()
+                    .error_on_failure()])?),
         }
     }
 }
@@ -83,7 +97,7 @@ impl OrtProvider {
 /// Native CPU, CoreML and CUDA model execution does not use this helper. For callers
 /// that build their own ORT sessions, native modes select the ORT CPU provider and
 /// MIGraphX selects its GPU provider. The mode's Cargo feature must be enabled
-#[cfg_attr(docsrs, doc(cfg(any(feature = "migraphx", feature = "load-dynamic"))))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "_ort-gpu", feature = "load-dynamic"))))]
 pub fn with_execution_mode(
     builder: SessionBuilder,
     mode: ExecutionMode,
@@ -92,14 +106,23 @@ pub fn with_execution_mode(
     let provider = match mode {
         #[cfg(feature = "migraphx")]
         ExecutionMode::MiGraphX => OrtProvider::MiGraphX,
+        #[cfg(feature = "directml")]
+        ExecutionMode::DirectMl { adapter } => OrtProvider::DirectMl { adapter },
         _ => OrtProvider::Cpu,
     };
     Ok(provider.apply(builder)?)
 }
 
+/// ONNX Runtime takes the DirectML device as an `i32`; an index past that is
+/// clamped, and ONNX Runtime then reports the adapter as missing
+#[cfg(feature = "directml")]
+fn directml_device_id(adapter: u32) -> i32 {
+    i32::try_from(adapter).unwrap_or(i32::MAX)
+}
+
 // ort allows one environment per process and refuses to build another even after the first is
 // dropped, so the first one is kept for the life of the process
-#[cfg(feature = "migraphx")]
+#[cfg(feature = "_ort-gpu")]
 static ORT_ENVIRONMENT: OnceLock<Result<Environment, OrtRuntimeError>> = OnceLock::new();
 
 /// The process-wide ONNX Runtime environment that speakrs builds its sessions in, created on
@@ -108,8 +131,8 @@ static ORT_ENVIRONMENT: OnceLock<Result<Environment, OrtRuntimeError>> = OnceLoc
 /// `ort` allows one environment per process, so an application that also builds its own ONNX
 /// Runtime sessions, such as with [`with_execution_mode`], builds them in this one, or hands
 /// speakrs its own with [`use_ort_environment`] before speakrs loads a model
-#[cfg(feature = "migraphx")]
-#[cfg_attr(docsrs, doc(cfg(feature = "migraphx")))]
+#[cfg(feature = "_ort-gpu")]
+#[cfg_attr(docsrs, doc(cfg(feature = "_ort-gpu")))]
 pub fn ort_environment() -> Result<Environment, OrtRuntimeError> {
     ORT_ENVIRONMENT.get_or_init(build_environment).clone()
 }
@@ -118,8 +141,8 @@ pub fn ort_environment() -> Result<Environment, OrtRuntimeError> {
 ///
 /// Call it before speakrs loads a model. Once speakrs has an environment, this hands
 /// `environment` back unused; [`ort_environment`] returns the one speakrs uses
-#[cfg(feature = "migraphx")]
-#[cfg_attr(docsrs, doc(cfg(feature = "migraphx")))]
+#[cfg(feature = "_ort-gpu")]
+#[cfg_attr(docsrs, doc(cfg(feature = "_ort-gpu")))]
 pub fn use_ort_environment(environment: Environment) -> Result<(), Environment> {
     match ORT_ENVIRONMENT.set(Ok(environment)) {
         Ok(()) => Ok(()),
@@ -128,7 +151,7 @@ pub fn use_ort_environment(environment: Environment) -> Result<(), Environment> 
     }
 }
 
-#[cfg(feature = "migraphx")]
+#[cfg(feature = "_ort-gpu")]
 fn build_environment() -> Result<Environment, OrtRuntimeError> {
     #[cfg(all(feature = "load-dynamic", not(target_arch = "wasm32")))]
     let builder = OrtRuntimeLoader::new().load()?;
@@ -143,7 +166,7 @@ fn build_environment() -> Result<Environment, OrtRuntimeError> {
 }
 
 /// Errors that can occur while preparing the process-wide ONNX Runtime environment
-#[cfg_attr(docsrs, doc(cfg(any(feature = "migraphx", feature = "load-dynamic"))))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "_ort-gpu", feature = "load-dynamic"))))]
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum OrtRuntimeError {
@@ -159,7 +182,7 @@ pub enum OrtRuntimeError {
 }
 
 /// Errors from locating or validating the dynamic ONNX Runtime library
-#[cfg_attr(docsrs, doc(cfg(any(feature = "migraphx", feature = "load-dynamic"))))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "_ort-gpu", feature = "load-dynamic"))))]
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum DynamicRuntimeError {
@@ -208,7 +231,7 @@ pub enum DynamicRuntimeError {
 }
 
 #[cfg(all(
-    feature = "migraphx",
+    feature = "_ort-gpu",
     feature = "load-dynamic",
     not(target_arch = "wasm32")
 ))]
@@ -217,7 +240,7 @@ struct OrtRuntimeLoader {
 }
 
 #[cfg(all(
-    feature = "migraphx",
+    feature = "_ort-gpu",
     feature = "load-dynamic",
     not(target_arch = "wasm32")
 ))]
@@ -357,7 +380,7 @@ impl OrtRuntimeLoader {
 }
 
 #[cfg(all(
-    feature = "migraphx",
+    feature = "_ort-gpu",
     feature = "load-dynamic",
     not(target_arch = "wasm32")
 ))]
@@ -373,7 +396,7 @@ fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 
 #[cfg(all(
     test,
-    feature = "migraphx",
+    feature = "_ort-gpu",
     feature = "load-dynamic",
     not(target_arch = "wasm32")
 ))]
@@ -406,5 +429,21 @@ mod tests {
                 None => std::env::remove_var("ORT_DYLIB_PATH"),
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "directml"))]
+mod directml_tests {
+    use super::{ExecutionMode, OrtProvider, directml_device_id};
+
+    #[test]
+    fn directml_mode_maps_to_its_adapter() {
+        let backend = ExecutionMode::DirectMl { adapter: 2 }.backend().unwrap();
+        assert_eq!(
+            backend,
+            crate::inference::InferenceBackend::Ort(OrtProvider::DirectMl { adapter: 2 })
+        );
+        assert_eq!(directml_device_id(2), 2);
+        assert_eq!(directml_device_id(u32::MAX), i32::MAX);
     }
 }

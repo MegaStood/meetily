@@ -4,7 +4,7 @@ use crossbeam_channel::Sender;
 use ndarray::Array2;
 use tracing::debug;
 
-#[cfg(any(feature = "migraphx", feature = "coreml", feature = "_cuda"))]
+#[cfg(any(feature = "_ort-gpu", feature = "coreml", feature = "_cuda"))]
 use super::PRIMARY_BATCH_SIZE;
 use super::{SegmentationBackend, SegmentationError, SegmentationModel};
 use crate::inference::segmentation::tensor::SegmentationWindows;
@@ -91,7 +91,7 @@ impl SegmentationModel {
 
     /// Batch geometry owned by the loaded backend
     fn batching(&self) -> Batching {
-        #[cfg(any(feature = "migraphx", feature = "coreml", feature = "_cuda"))]
+        #[cfg(any(feature = "_ort-gpu", feature = "coreml", feature = "_cuda"))]
         let fixed = Batching::Fixed(
             NonZeroUsize::new(PRIMARY_BATCH_SIZE).expect("nonzero fixed batch size"),
         );
@@ -100,7 +100,7 @@ impl SegmentationModel {
             SegmentationBackend::Cpu(backend) => Batching::Useful(
                 NonZeroUsize::new(backend.capacity()).expect("native CPU capacity is nonzero"),
             ),
-            #[cfg(feature = "migraphx")]
+            #[cfg(feature = "_ort-gpu")]
             SegmentationBackend::Ort(backend) => {
                 if backend.has_batched() {
                     fixed
@@ -150,7 +150,7 @@ impl SegmentationModel {
         match &mut self.backend {
             #[cfg(feature = "cpu")]
             SegmentationBackend::Cpu(backend) => backend.run_window(window),
-            #[cfg(feature = "migraphx")]
+            #[cfg(feature = "_ort-gpu")]
             SegmentationBackend::Ort(backend) => backend.run_window(window),
             #[cfg(feature = "coreml")]
             SegmentationBackend::CoreMl(backend) => backend.run_window(window),
@@ -174,7 +174,7 @@ impl SegmentationModel {
             SegmentationBackend::Cpu(backend) => {
                 backend.run_batch(&window_batch(windows, next, plan, zeros)?)
             }
-            #[cfg(feature = "migraphx")]
+            #[cfg(feature = "_ort-gpu")]
             SegmentationBackend::Ort(backend) => {
                 backend.run_batch(&window_batch(windows, next, plan, zeros)?)
             }

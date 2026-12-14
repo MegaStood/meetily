@@ -386,7 +386,7 @@ fn catalog_assets(mode: ExecutionMode) -> Vec<ModelAsset> {
                 ModelAsset::new(name, family, backend, None, AssetRequirement::Required)
             }));
         }
-        ExecutionMode::MiGraphX => {
+        ExecutionMode::MiGraphX | ExecutionMode::DirectMl { .. } => {
             assets.push(onnx_asset(
                 "segmentation-3.0.onnx",
                 ModelFamily::Segmentation,
@@ -625,6 +625,14 @@ mod tests {
                 asset.family() == ModelFamily::MultiMaskTail && asset.backend() == backend
             }));
         }
+    }
+
+    #[test]
+    fn directml_loads_the_same_onnx_files_as_migraphx() {
+        assert_eq!(
+            required_model_files(ExecutionMode::DirectMl { adapter: 0 }),
+            required_model_files(ExecutionMode::MiGraphX)
+        );
     }
 
     #[test]

@@ -22,10 +22,10 @@ pub use geometry::TensorShapeError;
 pub use native_model::NativeWeightsError;
 #[cfg(feature = "_ort")]
 pub use ort_runtime::{DynamicRuntimeError, OrtRuntimeError, with_execution_mode};
-#[cfg(feature = "migraphx")]
+#[cfg(feature = "_ort-gpu")]
 pub(crate) use ort_runtime::{OrtProvider, SharedSession};
-#[cfg(feature = "migraphx")]
-#[cfg_attr(docsrs, doc(cfg(feature = "migraphx")))]
+#[cfg(feature = "_ort-gpu")]
+#[cfg_attr(docsrs, doc(cfg(feature = "_ort-gpu")))]
 pub use ort_runtime::{ort_environment, use_ort_environment};
 pub use segmentation::{SegmentationError, SegmentationModel};
 
@@ -132,6 +132,13 @@ pub enum ExecutionMode {
     /// AMD GPU via ONNX Runtime's MIGraphX execution provider
     #[cfg_attr(docsrs, doc(cfg(feature = "migraphx")))]
     MiGraphX,
+    /// Any DirectX 12 GPU on Windows (Intel, AMD, Nvidia) via ONNX Runtime's DirectML
+    /// execution provider, on the adapter with this DXGI index (0 is the system default)
+    #[cfg_attr(docsrs, doc(cfg(feature = "directml")))]
+    DirectMl {
+        /// DXGI adapter index, as `IDXGIFactory::EnumAdapters` numbers them
+        adapter: u32,
+    },
 }
 
 impl ExecutionMode {
@@ -148,6 +155,11 @@ impl ExecutionMode {
     /// Returns true when this mode uses the MIGraphX execution provider
     pub const fn is_migraphx(self) -> bool {
         matches!(self, Self::MiGraphX)
+    }
+
+    /// Returns true when this mode uses the DirectML execution provider
+    pub const fn is_directml(self) -> bool {
+        matches!(self, Self::DirectMl { .. })
     }
 
     pub(crate) fn validate(self) -> Result<(), ExecutionModeError> {
@@ -185,6 +197,15 @@ impl ExecutionMode {
                 mode: self,
                 feature: "migraphx",
             }),
+            #[cfg(feature = "directml")]
+            Self::DirectMl { adapter } => {
+                Ok(InferenceBackend::Ort(OrtProvider::DirectMl { adapter }))
+            }
+            #[cfg(not(feature = "directml"))]
+            Self::DirectMl { .. } => Err(ExecutionModeError {
+                mode: self,
+                feature: "directml",
+            }),
         }
     }
 
@@ -197,6 +218,7 @@ impl ExecutionMode {
             Self::Cuda => "cuda",
             Self::CudaFast => "cuda-fast",
             Self::MiGraphX => "migraphx",
+            Self::DirectMl { .. } => "directml",
         }
     }
 }
@@ -217,7 +239,7 @@ pub(crate) enum InferenceBackend {
     #[cfg(feature = "cpu")]
     Cpu,
     /// ONNX Runtime with one execution provider
-    #[cfg(feature = "migraphx")]
+    #[cfg(feature = "_ort-gpu")]
     Ort(OrtProvider),
     /// Native CoreML models
     #[cfg(feature = "coreml")]
@@ -233,7 +255,8 @@ mod tests {
         not(feature = "cpu"),
         not(feature = "coreml"),
         not(feature = "_cuda"),
-        not(feature = "migraphx")
+        not(feature = "migraphx"),
+        not(feature = "directml")
     ))]
     use super::ExecutionMode;
 
@@ -281,5 +304,23 @@ mod tests {
             error.to_string(),
             "migraphx requires the `migraphx` Cargo feature"
         );
+    }
+
+    #[cfg(not(feature = "directml"))]
+    #[test]
+    fn directml_mode_requires_feature() {
+        let error = ExecutionMode::DirectMl { adapter: 0 }.validate().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "directml requires the `directml` Cargo feature"
+        );
+    }
+
+    #[test]
+    fn directml_mode_is_named_and_recognised() {
+        let mode = ExecutionMode::DirectMl { adapter: 1 };
+        assert_eq!(mode.as_str(), "directml");
+        assert!(mode.is_directml());
+        assert!(!mode.is_migraphx() && !mode.is_cuda());
     }
 }
