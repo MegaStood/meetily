@@ -8,9 +8,15 @@
 //! Intel chips ONNX Runtime 1.24 also waits longer in each spin (TPAUSE), which
 //! makes the extra pool costlier still. Sequential is therefore the default.
 //!
+//! Spinning (waiting threads busy-loop instead of sleeping) is off by default
+//! too. On Richard's 24-core Intel laptop with ONNX Runtime 1.24.4 (sequential,
+//! same text every time): 713 s of speech took 76.1 s spinning and 28.7 s not
+//! spinning; 330 s took 34.0 s and 15.6 s (the 1.22 build took 68-73 s and
+//! 29.7 s). On 4 Linux vCPUs not spinning cost nothing measurable.
+//!
 //! `MEETILY_PARAKEET_ORT` overrides it for measurements on a real PC, as a
-//! comma list: `parallel` (old behaviour), `nospin` (threads sleep instead of
-//! spinning while they wait), and `threads=N` (operator threads per session).
+//! comma list: `parallel` (side by side), `spin` (waiting threads busy-loop),
+//! and `threads=N` (operator threads per session).
 
 use ort::session::builder::SessionBuilder;
 
@@ -31,7 +37,7 @@ impl Default for SessionTuning {
     fn default() -> Self {
         Self {
             parallel: false,
-            spinning: true,
+            spinning: false,
             threads: None,
         }
     }
@@ -111,11 +117,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_sequential_with_spinning_and_runtime_threads() {
+    fn default_is_sequential_without_spinning_and_runtime_threads() {
         let (tuning, unknown) = SessionTuning::parse(None);
         assert_eq!(tuning, SessionTuning::default());
         assert!(!tuning.parallel);
-        assert!(tuning.spinning);
+        assert!(!tuning.spinning);
         assert_eq!(tuning.threads, None);
         assert!(unknown.is_empty());
         assert_eq!(SessionTuning::parse(Some("  ")).0, SessionTuning::default());
@@ -133,15 +139,16 @@ mod tests {
             }
         );
         assert!(unknown.is_empty());
-        let (later_wins, _) = SessionTuning::parse(Some("parallel,sequential,nospin,spin"));
+        let (later_wins, _) = SessionTuning::parse(Some("parallel,sequential,spin,nospin"));
         assert_eq!(later_wins, SessionTuning::default());
+        assert!(SessionTuning::parse(Some("spin")).0.spinning);
     }
 
     #[test]
     fn unknown_or_bad_words_are_returned_and_ignored() {
-        let (tuning, unknown) = SessionTuning::parse(Some("fast,threads=0,threads=x,nospin"));
+        let (tuning, unknown) = SessionTuning::parse(Some("fast,threads=0,threads=x,spin"));
         assert_eq!(unknown, vec!["fast", "threads=0", "threads=x"]);
-        assert!(!tuning.spinning);
+        assert!(tuning.spinning);
         assert_eq!(tuning.threads, None);
     }
 
@@ -149,7 +156,7 @@ mod tests {
     fn display_names_every_setting() {
         assert_eq!(
             SessionTuning::default().to_string(),
-            "sequential execution, spinning on, operator threads one per core"
+            "sequential execution, spinning off, operator threads one per core"
         );
         let tuning = SessionTuning {
             parallel: true,
