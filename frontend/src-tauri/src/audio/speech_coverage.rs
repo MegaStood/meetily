@@ -27,8 +27,11 @@ use super::vad::SpeechSegment;
 /// Sample rate of the audio handed to the VAD.
 const SAMPLE_RATE: usize = 16_000;
 
-/// Length of one loudness frame (30 ms, the VAD's frame).
-const FRAME_SAMPLES: usize = SAMPLE_RATE * 30 / 1000;
+/// Length of one loudness frame in ms (the VAD's frame).
+pub(crate) const FRAME_MS: u64 = 30;
+
+/// Length of one loudness frame in samples.
+const FRAME_SAMPLES: usize = SAMPLE_RATE * FRAME_MS as usize / 1000;
 
 /// Limits of the review. [`ReviewConfig::default`] holds the shipped values.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -102,11 +105,20 @@ pub(crate) struct CoverageWarning {
 /// Loudness of each 30 ms frame in dBFS (RMS). Silence is -120 dB.
 ///
 /// Measured after a gentle high-pass, so rumble does not count as sound.
+/// The filter runs frame by frame, so an hour of audio needs no second copy.
 pub(crate) fn frame_levels_db(samples: &[f32]) -> Vec<f32> {
-    high_pass(samples)
+    let mut filter = HighPass::new();
+    samples
         .chunks(FRAME_SAMPLES)
         .map(|frame| {
-            let mean_square = frame.iter().map(|s| s * s).sum::<f32>() / frame.len().max(1) as f32;
+            let mean_square = frame
+                .iter()
+                .map(|&x| {
+                    let y = filter.next(x);
+                    y * y
+                })
+                .sum::<f32>()
+                / frame.len().max(1) as f32;
             if mean_square <= 1e-12 {
                 -120.0
             } else {
@@ -121,20 +133,29 @@ const HIGH_PASS_HZ: f32 = 150.0;
 
 /// First-order high-pass at [`HIGH_PASS_HZ`]: removes rumble and hum, which
 /// swing a lot in level (fans, handling noise) but carry no speech.
-fn high_pass(samples: &[f32]) -> Vec<f32> {
-    let rc = 1.0 / (2.0 * std::f32::consts::PI * HIGH_PASS_HZ);
-    let dt = 1.0 / SAMPLE_RATE as f32;
-    let alpha = rc / (rc + dt);
-    let (mut prev_x, mut prev_y) = (0.0f32, 0.0f32);
-    samples
-        .iter()
-        .map(|&x| {
-            let y = alpha * (prev_y + x - prev_x);
-            prev_x = x;
-            prev_y = y;
-            y
-        })
-        .collect()
+struct HighPass {
+    alpha: f32,
+    prev_x: f32,
+    prev_y: f32,
+}
+
+impl HighPass {
+    fn new() -> Self {
+        let rc = 1.0 / (2.0 * std::f32::consts::PI * HIGH_PASS_HZ);
+        let dt = 1.0 / SAMPLE_RATE as f32;
+        Self {
+            alpha: rc / (rc + dt),
+            prev_x: 0.0,
+            prev_y: 0.0,
+        }
+    }
+
+    fn next(&mut self, x: f32) -> f32 {
+        let y = self.alpha * (self.prev_y + x - self.prev_x);
+        self.prev_x = x;
+        self.prev_y = y;
+        y
+    }
 }
 
 /// The level that `percentile` per cent of the frames are at or below.
