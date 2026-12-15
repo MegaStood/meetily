@@ -17,12 +17,14 @@ use anyhow::{anyhow, Result};
 use log::info;
 use memo_core::assemble::TranscriptAssembler;
 use memo_core::chunking::{plan_chunks, Chunk, Ms, Seam, SpeechSpan};
-use memo_core::speakers::{plan_chunks_by_speaker, SpeakerTurn, TurnConfig};
+use memo_core::speakers::{plan_chunks_by_speaker, LabelledChunk, SpeakerTurn, TurnConfig};
 
 pub use memo_core::chunking::SplitterConfig;
 
 use super::batch_engine::BatchEngine;
 use super::common::split_segment_at_silence;
+use super::quiet_moments::{split_at_quiet_moments, QuietConfig};
+use super::speech_coverage::frame_levels_db;
 use super::vad::{SpeechSegment, VadTuning};
 
 /// Sample rate of the audio handed to the VAD and the engines.
@@ -204,21 +206,29 @@ fn planned_pieces(
         .collect();
     let total_ms = audio.len() as Ms * 1000 / Ms::from(SAMPLE_RATE);
 
-    let unusable = |e| anyhow!("Audio splitting settings cannot be used: {}", e);
-    let chunks = match turns {
-        Some(turns) => {
-            plan_chunks_by_speaker(config, &speech, turns, total_ms, &TurnConfig::default())
-                .map_err(unusable)?
+    let plan = |speech: &[SpeechSpan]| plan_labelled(config, speech, turns, total_ms);
+    let mut chunks = plan(&speech)?;
+
+    // An overlap makes the engine transcribe the shared seconds twice, and
+    // the repeat is only removed when both texts spell it alike. Where the
+    // detected speech offers no pause, a quiet moment in the audio is a
+    // better place to cut.
+    let overlaps = count_overlaps(&chunks);
+    if overlaps > 0 {
+        let refined =
+            split_at_quiet_moments(&speech, &frame_levels_db(audio), &QuietConfig::default());
+        if refined.len() > speech.len() {
+            let replanned = plan(&refined)?;
+            let remaining = count_overlaps(&replanned);
+            info!(
+                "Splitter: {} overlapped seams without quiet moments, {} with them",
+                overlaps, remaining
+            );
+            if remaining <= overlaps {
+                chunks = replanned;
+            }
         }
-        None => plan_chunks(config, &speech, total_ms)
-            .map_err(unusable)?
-            .into_iter()
-            .map(|chunk| memo_core::speakers::LabelledChunk {
-                chunk,
-                speaker: None,
-            })
-            .collect(),
-    };
+    }
 
     Ok(chunks
         .iter()
@@ -228,6 +238,37 @@ fn planned_pieces(
             speaker: labelled.speaker,
         })
         .collect())
+}
+
+/// Plans the chunks, one region per speaker turn when there are turns.
+fn plan_labelled(
+    config: &SplitterConfig,
+    speech: &[SpeechSpan],
+    turns: Option<&[SpeakerTurn]>,
+    total_ms: Ms,
+) -> Result<Vec<LabelledChunk>> {
+    let unusable = |e| anyhow!("Audio splitting settings cannot be used: {}", e);
+    Ok(match turns {
+        Some(turns) => {
+            plan_chunks_by_speaker(config, speech, turns, total_ms, &TurnConfig::default())
+                .map_err(unusable)?
+        }
+        None => plan_chunks(config, speech, total_ms)
+            .map_err(unusable)?
+            .into_iter()
+            .map(|chunk| LabelledChunk {
+                chunk,
+                speaker: None,
+            })
+            .collect(),
+    })
+}
+
+fn count_overlaps(chunks: &[LabelledChunk]) -> usize {
+    chunks
+        .iter()
+        .filter(|c| matches!(c.chunk.seam, Seam::Overlap { .. }))
+        .count()
 }
 
 fn slice_chunk(chunk: &Chunk, audio: &[f32]) -> SpeechSegment {
@@ -552,6 +593,117 @@ mod tests {
             // The later piece starts before the earlier one ends.
             assert!(pair[1].audio.start_timestamp_ms < pair[0].audio.end_timestamp_ms);
         }
+    }
+
+    /// A noisy recording of sentences separated by short breaths, as the
+    /// speech coverage rescue hands it over: one long span, because the
+    /// rescue bridges every gap shorter than a second. Returns the audio and
+    /// the breaths as `(start_ms, end_ms)`.
+    fn sentences_in_noise(
+        seconds: u64,
+        sentence_ms: u64,
+        breath_ms: u64,
+    ) -> (Vec<f32>, Vec<(u64, u64)>) {
+        let mut seed: u32 = 12_345;
+        let mut noise = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        let total = seconds as usize * RATE;
+        let mut breaths = Vec::new();
+        let mut at_ms = 0;
+        while at_ms + sentence_ms < seconds * 1000 {
+            at_ms += sentence_ms;
+            breaths.push((at_ms, at_ms + breath_ms));
+            at_ms += breath_ms;
+        }
+        let in_breath = |i: usize| {
+            let ms = (i * 1000 / RATE) as u64;
+            breaths.iter().any(|&(a, b)| ms >= a && ms < b)
+        };
+        let audio = (0..total)
+            .map(|i| {
+                let background = 0.01 * noise();
+                if in_breath(i) {
+                    background
+                } else {
+                    let t = i as f32 / RATE as f32;
+                    background + 0.3 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()
+                }
+            })
+            .collect();
+        (audio, breaths)
+    }
+
+    #[test]
+    fn rescued_noisy_speech_is_cut_at_its_breaths_instead_of_overlapped() {
+        // The 15-minute memo case: the rescue gave one span for everything,
+        // so every 30 s Whisper piece overlapped the next by 4 s, and the
+        // shared seconds came back twice in the transcript.
+        let (audio, breaths) = sentences_in_noise(120, 6_500, 600);
+        let whole = vec![span(0, 120_000)];
+        let whisper = resolve_for_engine(Some(hybrid(60)), BatchEngine::Whisper)
+            .unwrap()
+            .unwrap();
+
+        let pieces = plan_pieces(Some(&whisper), whole, &audio, None).unwrap();
+
+        assert!(pieces.len() >= 4, "{} pieces", pieces.len());
+        for pair in pieces.windows(2) {
+            assert!(
+                matches!(pair[1].seam, Seam::Pause { .. }),
+                "seam {:?} at {} ms",
+                pair[1].seam,
+                pair[1].audio.start_timestamp_ms
+            );
+            // No audio is shared, and every cut lies in a breath.
+            let (end, start) = (
+                pair[0].audio.end_timestamp_ms,
+                pair[1].audio.start_timestamp_ms,
+            );
+            assert!(end <= start, "pieces share {end}..{start} ms");
+            assert!(
+                breaths
+                    .iter()
+                    .any(|&(a, b)| end >= a as f64 && start <= b as f64),
+                "cut {end}..{start} ms is not in a breath"
+            );
+        }
+        for piece in &pieces {
+            assert!(piece.audio.samples.len() <= 30 * RATE);
+        }
+        // Nothing but the middle of some breaths is left out.
+        let kept_ms: f64 = pieces
+            .iter()
+            .map(|p| p.audio.end_timestamp_ms - p.audio.start_timestamp_ms)
+            .sum();
+        assert!(
+            kept_ms >= 120_000.0 - 600.0 * pieces.len() as f64,
+            "kept {kept_ms} ms"
+        );
+    }
+
+    #[test]
+    fn rescued_noisy_speech_with_speaker_turns_is_cut_at_its_breaths_too() {
+        let (audio, _) = sentences_in_noise(120, 6_500, 600);
+        let turns = vec![
+            SpeakerTurn::new(0, 70_000, 1),
+            SpeakerTurn::new(70_000, 120_000, 2),
+        ];
+        let pieces = plan_pieces(
+            Some(&hybrid(60)),
+            vec![span(0, 120_000)],
+            &audio,
+            Some(&turns),
+        )
+        .unwrap();
+
+        assert!(pieces.len() >= 3);
+        assert!(pieces
+            .iter()
+            .all(|p| !matches!(p.seam, Seam::Overlap { .. })));
+        assert_eq!(pieces.first().unwrap().speaker, Some(1));
+        assert_eq!(pieces.last().unwrap().speaker, Some(2));
     }
 
     #[test]

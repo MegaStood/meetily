@@ -44,6 +44,9 @@ pub(crate) mod common;
 // How import and retranscription cut a recording into pieces for the engine
 pub(crate) mod splitter;
 
+// Quiet moments inside long speech, so pieces can be cut instead of overlapped
+pub(crate) mod quiet_moments;
+
 // Which speech engine an import or retranscription uses
 pub(crate) mod batch_engine;
 

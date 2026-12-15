@@ -7,10 +7,14 @@
 //! have to touch the very edge of either text: whatever lies beyond it is
 //! treated as a damaged fragment and dropped.
 //!
-//! The approach follows CapsWriter-Offline's text merger. One change makes it
-//! safer for mixed-language transcripts: a match must carry a minimum
-//! *weight*, where a CJK character counts double, so two stray Latin letters
-//! can no longer pass for an overlap.
+//! The approach follows CapsWriter-Offline's text merger, with two changes:
+//!
+//! - A match must carry a minimum *weight*, where a Chinese character or a
+//!   Korean syllable counts double, so two stray Latin letters or two kana
+//!   can no longer pass for an overlap.
+//! - The texts are compared without punctuation, with katakana read as
+//!   hiragana and full-width letters as ordinary ones, because a model often
+//!   writes the same seconds differently at the two edges of a cut.
 
 use crate::chunking::Seam;
 
@@ -18,10 +22,12 @@ use crate::chunking::Seam;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StitchConfig {
     /// How many characters at the end of the first text and the start of the
-    /// second are searched for the repeated words.
+    /// second are searched for the repeated words, counting only the
+    /// characters that are compared (punctuation is left out).
     pub window_chars: usize,
-    /// Smallest match that counts as an overlap. Letters and digits weigh 1,
-    /// CJK characters weigh 2, punctuation and spaces weigh nothing.
+    /// Smallest match that counts as an overlap. Letters, digits and kana
+    /// weigh 1, Chinese characters and Korean syllables weigh 2, spaces
+    /// weigh nothing.
     pub min_match_weight: usize,
 }
 
@@ -68,10 +74,10 @@ pub fn stitch(prev: &str, next: &str, cfg: &StitchConfig) -> Stitched {
     };
     // Keep the first text up to the end of the match, then continue with the
     // second text right after its copy of the match.
-    let (kept, rest) = found.split_after(found.len);
+    let (kept, rest) = found.split_after(found.len());
     Stitched {
         text: format!("{kept}{rest}"),
-        matched_chars: found.len,
+        matched_chars: found.chars_in_prev(),
     }
 }
 
@@ -96,50 +102,72 @@ pub fn stitch_parts(prev: &str, next: &str, cfg: &StitchConfig) -> StitchedParts
     StitchedParts {
         prev: kept.to_string(),
         next: rest.to_string(),
-        matched_chars: found.len,
+        matched_chars: found.chars_in_prev(),
     }
 }
 
-/// A repeated passage located in both texts, in character positions.
+/// A repeated passage located in both texts.
+///
+/// The two texts may write the passage differently (punctuation, spaces,
+/// katakana for hiragana), so it is kept as the positions of its matched
+/// characters in each text: `prev_at[k]` and `next_at[k]` are the character
+/// indices of the `k`-th matched character in the first and second text.
 struct Repeat<'a> {
     prev_core: &'a str,
     next_core: &'a str,
-    /// Where the passage starts in each text.
-    prev_start: usize,
-    next_start: usize,
-    len: usize,
+    prev_at: Vec<usize>,
+    next_at: Vec<usize>,
 }
 
 impl<'a> Repeat<'a> {
-    /// Divides the texts `taken` characters into the passage: the first text
-    /// up to that point and the second text from that point on.
-    fn split_after(&self, taken: usize) -> (&'a str, &'a str) {
-        let kept = &self.prev_core[..byte_offset(self.prev_core, self.prev_start + taken)];
-        let rest = &self.next_core[byte_offset(self.next_core, self.next_start + taken)..];
-        (kept, rest)
+    /// Number of matched characters.
+    fn len(&self) -> usize {
+        self.prev_at.len()
     }
 
-    /// The largest number of passage characters the first text can keep
+    /// Length of the passage as the first text writes it, punctuation and
+    /// spaces included.
+    fn chars_in_prev(&self) -> usize {
+        match (self.prev_at.first(), self.prev_at.last()) {
+            (Some(first), Some(last)) => last - first + 1,
+            _ => 0,
+        }
+    }
+
+    /// Divides the texts after the `taken`-th matched character: the first
+    /// text up to that point and the second text from that point on. Spaces
+    /// both texts have right there stay with the first part.
+    fn split_after(&self, taken: usize) -> (&'a str, &'a str) {
+        let prev_chars: Vec<char> = self.prev_core.chars().collect();
+        let next_chars: Vec<char> = self.next_core.chars().collect();
+        let mut keep_to = self.prev_at[taken - 1] + 1;
+        let mut rest_from = self.next_at[taken - 1] + 1;
+        while prev_chars.get(keep_to).is_some_and(|c| c.is_whitespace())
+            && next_chars.get(rest_from).is_some_and(|c| c.is_whitespace())
+        {
+            keep_to += 1;
+            rest_from += 1;
+        }
+        (
+            &self.prev_core[..byte_offset(self.prev_core, keep_to)],
+            &self.next_core[byte_offset(self.next_core, rest_from)..],
+        )
+    }
+
+    /// The largest number of matched characters the first text can keep
     /// without the division falling inside a word. Falls back to the whole
     /// passage when every position is inside a word.
     fn word_boundary(&self) -> usize {
-        // The passage as the second text spells it, plus the character that
-        // follows it there.
-        let chars: Vec<char> = self
-            .next_core
-            .chars()
-            .skip(self.next_start)
-            .take(self.len + 1)
-            .collect();
-        (1..=self.len)
+        let next_chars: Vec<char> = self.next_core.chars().collect();
+        (1..=self.len())
             .rev()
             .find(|&taken| {
-                let inside_a_word = chars
-                    .get(taken)
-                    .is_some_and(|&after| is_word_char(chars[taken - 1]) && is_word_char(after));
+                let at = self.next_at[taken - 1];
+                let inside_a_word = is_word_char(next_chars[at])
+                    && next_chars.get(at + 1).is_some_and(|&c| is_word_char(c));
                 !inside_a_word
             })
-            .unwrap_or(self.len)
+            .unwrap_or(self.len())
     }
 }
 
@@ -147,17 +175,76 @@ fn find_repeat<'a>(prev: &'a str, next: &'a str, cfg: &StitchConfig) -> Option<R
     let prev_core = prev.trim_end_matches(is_separator);
     let next_core = next.trim_start_matches(is_separator);
 
-    let tail: Vec<char> = last_chars(prev_core, cfg.window_chars);
-    let head: Vec<char> = next_core.chars().take(cfg.window_chars).collect();
+    let prev_chars = matchable(prev_core);
+    let next_chars = matchable(next_core);
+    let tail = &prev_chars[prev_chars.len().saturating_sub(cfg.window_chars)..];
+    let head = &next_chars[..next_chars.len().min(cfg.window_chars)];
 
-    let overlap = best_overlap(&tail, &head, cfg.min_match_weight)?;
+    let tail_text: Vec<char> = tail.iter().map(|m| m.c).collect();
+    let head_text: Vec<char> = head.iter().map(|m| m.c).collect();
+    let overlap = best_overlap(&tail_text, &head_text, cfg.min_match_weight)?;
+
+    let positions = |side: &[Matchable], start: usize| {
+        side[start..start + overlap.len]
+            .iter()
+            .map(|m| m.at)
+            .collect::<Vec<usize>>()
+    };
     Some(Repeat {
         prev_core,
         next_core,
-        prev_start: prev_core.chars().count() - tail.len() + overlap.tail_start,
-        next_start: overlap.head_start,
-        len: overlap.len,
+        prev_at: positions(tail, overlap.tail_start),
+        next_at: positions(head, overlap.head_start),
     })
+}
+
+/// One character as the matcher compares it, and its index in the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Matchable {
+    c: char,
+    at: usize,
+}
+
+/// The characters of `text` that carry the words, in the form used for
+/// comparing two transcriptions of the same audio.
+///
+/// A model that hears the same seconds twice often writes them differently
+/// at the edges of a chunk: "数据，然后" against "数据。然后", "ください 原稿"
+/// against "ください原稿", "ハイちゃん" against "はいちゃん". So punctuation is
+/// left out, katakana is read as hiragana, full-width Latin letters and
+/// digits as ordinary ones, and letter case is ignored. Spaces are kept only
+/// between words of scripts that use them, as a single space.
+fn matchable(text: &str) -> Vec<Matchable> {
+    let mut kept: Vec<Matchable> = Vec::new();
+    for (at, c) in text.chars().enumerate() {
+        if c.is_whitespace() {
+            if kept.last().is_some_and(|m| m.c != ' ') {
+                kept.push(Matchable { c: ' ', at });
+            }
+        } else if c.is_alphanumeric() {
+            kept.push(Matchable { c: fold(c), at });
+        }
+    }
+    let script_uses_spaces = |m: Option<&Matchable>| m.is_some_and(|m| !is_cjk(m.c));
+    (0..kept.len())
+        .filter(|&i| {
+            kept[i].c != ' '
+                || (script_uses_spaces(i.checked_sub(1).and_then(|p| kept.get(p)))
+                    && script_uses_spaces(kept.get(i + 1)))
+        })
+        .map(|i| kept[i])
+        .collect()
+}
+
+/// Katakana to hiragana, full-width ASCII to ASCII, then lower case.
+fn fold(c: char) -> char {
+    let code = u32::from(c);
+    let c = match code {
+        0x30A1..=0x30F6 => char::from_u32(code - 0x60).unwrap_or(c),
+        0xFF01..=0xFF5E => char::from_u32(code - 0xFEE0).unwrap_or(c),
+        _ => c,
+    };
+    c.to_lowercase().next().unwrap_or(c)
 }
 
 /// Adds one chunk's text to a growing transcript, stitching only where the
@@ -196,12 +283,17 @@ struct Overlap {
 /// Finds the common passage most likely to be the real overlap.
 ///
 /// A true overlap ends near the end of the tail and starts near the start of
-/// the head, so only matches ending in the tail's last quarter and starting
-/// in the head's first quarter qualify. Among those, length dominates and
+/// the head, so only matches ending in the tail's second half and starting
+/// in the head's first half qualify. Among those, length dominates and
 /// position breaks ties.
+///
+/// Half, not less: four seconds of speech are 30 to 60 characters, and when
+/// a model mishears the first or last words of the shared seconds the
+/// longest clean run sits well inside them. A quarter of the 100-character
+/// window rejected real overlaps of Japanese memos.
 fn best_overlap(tail: &[char], head: &[char], min_weight: usize) -> Option<Overlap> {
-    let tail_end_after = tail.len() / 4 * 3;
-    let head_start_until = head.len() / 4;
+    let tail_end_after = tail.len() / 2;
+    let head_start_until = head.len() / 2;
 
     let mut best: Option<(usize, Overlap)> = None;
     // run[j] = length of the common passage ending at tail[i - 1], head[j - 1].
@@ -270,7 +362,7 @@ fn weight(passage: &[char]) -> usize {
     passage
         .iter()
         .map(|&c| match c {
-            c if is_cjk(c) => 2,
+            c if is_han_or_hangul(c) => 2,
             c if c.is_alphanumeric() => 1,
             _ => 0,
         })
@@ -290,8 +382,16 @@ fn is_cjk_like(c: char) -> bool {
     is_cjk(c) || is_cjk_punctuation(c)
 }
 
+/// Chinese characters and Korean syllables: a single one carries about a
+/// word of meaning. A kana is a single sound, like a Latin letter, so two
+/// kana in common are as weak a sign of an overlap as two letters ("ほう",
+/// "って").
+fn is_han_or_hangul(c: char) -> bool {
+    is_cjk(c) && !matches!(u32::from(c), 0x3040..=0x30FF)
+}
+
 /// Chinese characters, Japanese kana and Korean syllables: scripts written
-/// without spaces, where a single character carries about a word of meaning.
+/// without spaces between words.
 fn is_cjk(c: char) -> bool {
     matches!(u32::from(c),
         0x3040..=0x30FF       // Hiragana, Katakana
@@ -314,12 +414,6 @@ fn is_cjk_punctuation(c: char) -> bool {
         | 0x2026              // Ellipsis
         | 0x2014              // Em dash
     )
-}
-
-fn last_chars(text: &str, count: usize) -> Vec<char> {
-    let mut chars: Vec<char> = text.chars().rev().take(count).collect();
-    chars.reverse();
-    chars
 }
 
 /// Byte position of the `char_index`-th character, or the end of the text.
@@ -413,6 +507,82 @@ mod tests {
         let result = stitched("send it to Bob", "obviously we should wait");
         assert_eq!(result.text, "send it to Bob obviously we should wait");
         assert_eq!(result.matched_chars, 0);
+    }
+
+    #[test]
+    fn an_overlap_punctuated_differently_is_still_found() {
+        // Whisper on a 4 s overlap of a Japanese memo: the first piece heard
+        // the words with pauses and wrote commas, the second did not. No
+        // run of identical characters is long enough and well placed, so
+        // matching on the raw text kept the whole phrase twice.
+        let result = stitched(
+            "じゃあ次の議題に行きます。会議は、ええと、来週の、月曜日",
+            "会議はええと来週の月曜日に変更です。",
+        );
+        assert_eq!(
+            result.text,
+            "じゃあ次の議題に行きます。会議は、ええと、来週の、月曜日に変更です。"
+        );
+    }
+
+    #[test]
+    fn a_space_one_text_put_between_japanese_words_does_not_break_the_match() {
+        // From a real Whisper run: the second piece wrote a space the first
+        // did not ("ください 原稿").
+        let result = stitched(
+            "ミディアムレアにしてポテトを一つ付けてください原稿とコピーは",
+            "にしてポテトを一つつけてください 原稿とコピーは用意に見分けがつく",
+        );
+        assert_eq!(
+            result.text,
+            "ミディアムレアにしてポテトを一つ付けてください原稿とコピーは用意に見分けがつく"
+        );
+    }
+
+    #[test]
+    fn katakana_and_hiragana_spellings_of_a_word_match() {
+        let result = stitched(
+            "今日はね、ハイチャンガイルカラ",
+            "はいちゃんがいるから大丈夫ですよ",
+        );
+        assert_eq!(result.text, "今日はね、ハイチャンガイルカラ大丈夫ですよ");
+    }
+
+    #[test]
+    fn two_kana_in_common_are_not_an_overlap() {
+        // "かな" ends one text and starts the other by coincidence. Two kana
+        // are two sounds, as weak a sign as two Latin letters.
+        let result = stitched("それはどうかな", "かなり大きい会社です");
+        assert_eq!(result.text, "それはどうかなかなり大きい会社です");
+        assert_eq!(result.matched_chars, 0);
+    }
+
+    #[test]
+    fn full_width_letters_match_ordinary_ones() {
+        let result = stitched(
+            "次のリリースはＱ３の終わりにＯＫを",
+            "Q3の終わりにOKをもらう予定です",
+        );
+        assert_eq!(
+            result.text,
+            "次のリリースはＱ３の終わりにＯＫをもらう予定です"
+        );
+    }
+
+    #[test]
+    fn matchable_text_drops_punctuation_folds_kana_and_keeps_latin_spaces() {
+        let as_text = |text: &str| matchable(text).iter().map(|m| m.c).collect::<String>();
+        assert_eq!(as_text("会議は、ええと。 来週"), "会議はええと来週");
+        assert_eq!(as_text("ハイチャン！"), "はいちゃん");
+        assert_eq!(as_text("ＯＫ， Ｑ３"), "ok q3");
+        assert_eq!(
+            as_text("Hello,   World. 你好 ready"),
+            "hello world你好ready"
+        );
+        assert_eq!(as_text("  it's  "), "its");
+        // Positions point back into the original text.
+        let positions: Vec<usize> = matchable("a, b").iter().map(|m| m.at).collect();
+        assert_eq!(positions, vec![0, 2, 3]);
     }
 
     #[test]
