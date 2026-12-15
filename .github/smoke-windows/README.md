@@ -123,4 +123,3 @@ app printed. A page that stops answering is reported after 20 s as such.
 | `lib/diagnostics.mjs` | what Windows knows about the app when a check fails |
 | `lib/report.mjs` | the summary table |
 | `test/*.test.mjs` | unit tests; they run anywhere: `node --test ".github/smoke-windows/test/*.test.mjs"` (set `SMOKE_BROWSER_BIN` to a Chromium-based browser to also test the connection against a real one) |
-
