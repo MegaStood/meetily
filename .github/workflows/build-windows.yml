@@ -46,7 +46,11 @@ env:
 jobs:
   build-windows:
     name: Build Windows (x64)
-    if: ${{ github.event_name != 'push' || contains(github.event.head_commit.message, '[win-build]') }}
+    # Pushes build when the message asks for it, or when the commit was made in
+    # GitHub's web editor (committer "web-flow"): pushes from the cloud
+    # workspace stopped starting runs on 2026-12-14, so a web edit is the way
+    # to start a build.
+    if: ${{ github.event_name != 'push' || contains(github.event.head_commit.message, '[win-build]') || github.event.head_commit.committer.username == 'web-flow' }}
     runs-on: windows-latest
     permissions:
       contents: write
