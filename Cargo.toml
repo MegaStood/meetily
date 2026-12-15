@@ -3,7 +3,8 @@ resolver = "2"
 members = [
     "frontend/src-tauri",
     "llama-helper",
-    "memo-core"
+    "memo-core",
+    "asr-device"
 ]
 # Vendored dependencies are patched in below, not workspace members.
 exclude = ["vendor"]

@@ -16,6 +16,8 @@ llama-cpp-2 = { version = "=0.1.147", features = ["mtmd"] }
 # of its own, so that nothing else is compiled.
 llama-cpp-sys-2 = { version = "=0.1.147", default-features = false }
 encoding_rs = "0.8"
+# The rule for choosing the graphics chip, shared with Whisper in the app.
+asr-device = { path = "../asr-device" }
 
 [features]
 default = []

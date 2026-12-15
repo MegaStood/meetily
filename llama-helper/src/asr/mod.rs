@@ -4,10 +4,12 @@
 //! - `prompt`: the text around the audio and reading the model's answer (pure)
 //! - `repetition`: noticing when the model repeats itself endlessly (pure)
 //! - `audio`: reading the samples the app wrote to a file
+//! - `device`: which graphics chip (or the processor) the model runs on
 //! - `engine`: the model itself, through llama.cpp's multimodal API
 //! - `log`: keeps the prompt (and so the glossary) out of the diagnostic output
 
 pub mod audio;
+pub mod device;
 pub mod engine;
 pub mod log;
 pub mod prompt;

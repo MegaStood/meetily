@@ -22,13 +22,10 @@ use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 
 use super::audio::duration_secs;
+use super::device::place_for_this_process;
 use super::log::keep_prompts_out_of_the_log;
 use super::prompt::{build_prompt, forced_language, max_new_tokens, parse_output, PromptOptions};
 use super::repetition::find_repetition;
-
-/// Asks llama.cpp to put every layer on the graphics card. It is ignored by a
-/// build without GPU support.
-const ALL_GPU_LAYERS: u32 = 999;
 
 /// Tokens of prompt handed to the model at once.
 const BATCH_SIZE: u32 = 512;
@@ -75,15 +72,18 @@ impl AsrEngine {
             }
         }
         keep_prompts_out_of_the_log();
-        let gpu_layers = if wanted.use_gpu { ALL_GPU_LAYERS } else { 0 };
-        let model_params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers);
+        let placement = place_for_this_process(wanted.use_gpu);
+        let model_params = LlamaModelParams::default()
+            .with_n_gpu_layers(placement.gpu_layers)
+            .with_devices(&placement.devices)
+            .context("unable to select the graphics chip")?;
         let model = LlamaModel::load_from_file(backend, &wanted.model, &model_params)
             .with_context(|| {
                 format!("unable to load the speech model {}", wanted.model.display())
             })?;
 
         let params = MtmdContextParams {
-            use_gpu: wanted.use_gpu,
+            use_gpu: placement.on_gpu(),
             print_timings: false,
             n_threads,
             media_marker: CString::new(mtmd_default_marker())?,

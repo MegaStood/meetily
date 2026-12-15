@@ -1,0 +1,9 @@
+[package]
+name = "asr-device"
+version = "0.1.0"
+description = "Chooses the graphics chip (or the processor) that speech models run on, for the app (Whisper) and llama-helper (Qwen3-ASR) alike"
+license = "MIT"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
