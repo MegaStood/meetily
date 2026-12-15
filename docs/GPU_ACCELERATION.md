@@ -55,3 +55,23 @@ On macOS, Metal GPU acceleration is enabled by default. No additional configurat
 ### Windows
 
 To enable GPU acceleration on Windows, you will need to install the appropriate toolkit for your GPU (e.g., the CUDA Toolkit for NVIDIA GPUs) and then build the application with the corresponding feature flag enabled.
+
+## Choosing the Graphics Chip (Vulkan builds)
+
+Whisper (in the app) and Qwen3-ASR (in `llama-helper`) follow one rule from the
+[`asr-device`](../asr-device/src/lib.rs) crate when a machine has several chips,
+for example an Intel integrated chip and an NVIDIA card:
+
+1. A separate card, the one with the most memory.
+2. Otherwise an integrated chip.
+3. Otherwise the processor (also when no Vulkan driver is installed).
+
+Both engines log the chips they see and the one they use. For testing, two
+environment variables override the defaults:
+
+| Variable | Values | Effect |
+| --- | --- | --- |
+| `MEETILY_ASR_DEVICE` | `auto`, `cpu`, part of a chip name (`nvidia`, `intel`), or `gpu:N` | Chip for Whisper and Qwen3-ASR |
+| `MEETILY_WHISPER_FLASH_ATTN` | `1` or `0` | Whisper flash attention (on by default with Vulkan) |
+
+If Qwen3-ASR fails on the chip, the app retries on the processor until it restarts.
