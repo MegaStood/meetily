@@ -13,7 +13,8 @@ use reqwest::Client;
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use crate::config::WHISPER_MODEL_CATALOG;
-use super::acceleration::{whisper_context_acceleration_for, WhisperCompiledBackend};
+use super::acceleration::{whisper_context_acceleration_for, WhisperCompiledBackend, FLASH_ATTN_ENV};
+use super::gpu_chips::graphics_chips;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ModelStatus {
@@ -307,11 +308,19 @@ impl WhisperEngine {
                 // PERFORMANCE OPTIMIZATION: Use comprehensive hardware profile for optimal GPU configuration
                 let hardware_profile = crate::audio::HardwareProfile::detect();
                 let adaptive_config = hardware_profile.get_whisper_config();
+                // Which graphics chip: the rule shared with Qwen3-ASR, which
+                // MEETILY_ASR_DEVICE overrides for tests on a real PC.
+                let chips = graphics_chips();
+                let choice = asr_device::choose(&chips, &asr_device::Preference::from_env());
+                log::info!("Whisper graphics chips: {}", asr_device::describe_list(&chips));
+                log::info!("Whisper runs on: {}", choice);
                 let acceleration = whisper_context_acceleration_for(
                     WhisperCompiledBackend::current(),
                     hardware_profile.gpu_type,
                     hardware_profile.performance_tier,
-                );
+                )
+                .with_device_choice(&choice, &chips)
+                .with_flash_attn_override(std::env::var(FLASH_ATTN_ENV).ok().as_deref());
 
                 let context_param = WhisperContextParameters {
                     use_gpu: acceleration.use_gpu,
@@ -335,7 +344,7 @@ impl WhisperEngine {
                     // let _suppressor = crate::whisper_engine::StderrSuppressor::new();
 
                     // Load whisper context with hardware-optimized parameters
-                    WhisperContext::new_with_params(&model_info.path.to_string_lossy(), context_param)
+                    WhisperContext::new_with_params(&model_info.path, context_param)
                         .map_err(|e| anyhow!("Failed to load model {}: {}", model_name, e))?
                     // Suppressor dropped here, stderr restored
                 };
@@ -604,7 +613,7 @@ impl WhisperEngine {
 
         // Additional suppression to reduce C library verbosity
         params.set_suppress_blank(true);
-        params.set_suppress_non_speech_tokens(true);
+        params.set_suppress_nst(true);
         params.set_temperature(adaptive_config.temperature);
         params.set_max_initial_ts(1.0);
         params.set_entropy_thold(2.4);
@@ -641,11 +650,10 @@ impl WhisperEngine {
         let mut total_confidence = 0.0;
         let mut segment_count = 0;
 
-        let num_segments = num_segments?;
         for i in 0..num_segments {
-            let segment_text = match state.full_get_segment_text_lossy(i) {
-                Ok(text) => text,
-                Err(_) => continue,
+            let segment_text = match state.get_segment(i).map(|segment| segment.to_str_lossy()) {
+                Some(Ok(text)) => text,
+                _ => continue,
             };
 
             // Calculate confidence based on segment length and duration (simplified approach)
@@ -709,7 +717,7 @@ impl WhisperEngine {
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
         params.set_suppress_blank(true);
-        params.set_suppress_non_speech_tokens(true);
+        params.set_suppress_nst(true);
         params.set_temperature(0.3);
         params.set_max_initial_ts(1.0);
         params.set_entropy_thold(2.4);
@@ -720,13 +728,13 @@ impl WhisperEngine {
 
         let mut state = ctx.create_state()?;
         state.full(params, &audio_data)?;
-        let num_segments = state.full_n_segments()?;
+        let num_segments = state.full_n_segments();
         let mut result = String::new();
 
         for i in 0..num_segments {
-            let segment_text = match state.full_get_segment_text_lossy(i) {
-                Ok(text) => text,
-                Err(_) => continue,
+            let segment_text = match state.get_segment(i).map(|segment| segment.to_str_lossy()) {
+                Some(Ok(text)) => text,
+                _ => continue,
             };
             let cleaned_text = segment_text.trim();
             if !cleaned_text.is_empty() {
@@ -1704,5 +1712,50 @@ mod tests {
         assert!(!model_path.exists());
         let models = engine.discover_models().await.unwrap();
         assert!(matches!(tiny_model(&models).status, ModelStatus::Missing));
+    }
+
+    /// Loads a real Whisper model and transcribes real speech, on whatever
+    /// chip this machine offers (MEETILY_ASR_DEVICE applies). Needs
+    /// `MEETILY_WHISPER_TEST_MODELS` (a folder with `ggml-<model>.bin`),
+    /// `MEETILY_WHISPER_TEST_AUDIO` (16 kHz mono f32le samples) and
+    /// `MEETILY_WHISPER_TEST_EXPECT` (comma-separated words that must appear);
+    /// `MEETILY_WHISPER_TEST_MODEL` names the model (default `base`).
+    #[tokio::test]
+    #[ignore = "needs a downloaded Whisper model and audio"]
+    async fn real_model_transcribes_speech() {
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+        let engine = WhisperEngine::new_with_models_dir(Some(PathBuf::from(var("MEETILY_WHISPER_TEST_MODELS")))).unwrap();
+        engine.discover_models().await.unwrap();
+        let model = std::env::var("MEETILY_WHISPER_TEST_MODEL").unwrap_or_else(|_| "base".to_string());
+        let started = std::time::Instant::now();
+        engine.load_model(&model).await.unwrap();
+        let loaded = started.elapsed();
+
+        let bytes = std::fs::read(var("MEETILY_WHISPER_TEST_AUDIO")).unwrap();
+        let samples: Vec<f32> = bytes
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        let started = std::time::Instant::now();
+        let (text, _, _) = engine
+            .transcribe_audio_with_prompt(samples.clone(), Some("en".to_string()), None)
+            .await
+            .unwrap();
+        let first = started.elapsed();
+        let started = std::time::Instant::now();
+        let again = engine.transcribe_audio(samples.clone(), Some("en".to_string())).await.unwrap();
+        let second = started.elapsed();
+        println!(
+            "audio {:.1} s, load {:.2} s, transcribe {:.2} s then {:.2} s: {text}",
+            samples.len() as f64 / 16000.0,
+            loaded.as_secs_f64(),
+            first.as_secs_f64(),
+            second.as_secs_f64()
+        );
+        let lower = text.to_lowercase();
+        for word in var("MEETILY_WHISPER_TEST_EXPECT").split(',') {
+            assert!(lower.contains(&word.trim().to_lowercase()), "missing {word:?} in {text:?}");
+        }
+        assert_eq!(text, again, "both transcription paths give the same text");
     }
 }

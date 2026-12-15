@@ -64,6 +64,8 @@ sha2 = "0.10"
 
 [dependencies]
 memo-core = { path = "../../memo-core" }
+# The rule for choosing the graphics chip, shared with llama-helper (Qwen3-ASR).
+asr-device = { path = "../../asr-device" }
 # Speaker labels: who spoke when (MIT; own CPU kernels, no ONNX Runtime).
 polyvoice = { version = "=1.0.0", default-features = false, features = ["pipeline-local"] }
 # Accurate speaker labels: native CPU and CUDA backends (own kernels for RTX 20
@@ -187,7 +189,7 @@ futures-channel = "0.3.31"
 
 # PERFORMANCE: Enable Metal GPU + CoreML acceleration automatically on macOS
 # CoreML provides additional acceleration for Apple Silicon chips
-whisper-rs = { version = "0.13.2", features = ["raw-api", "metal", "coreml"] }
+whisper-rs = { version = "0.16.0", features = ["raw-api", "metal", "coreml"] }
 
 # Windows-specific dependencies
 # Default: CPU-only build (no BLAS)
@@ -196,7 +198,7 @@ whisper-rs = { version = "0.13.2", features = ["raw-api", "metal", "coreml"] }
 #   --features vulkan   (AMD/Intel GPUs)
 #   --features openblas (OpenBLAS optimization, requires BLAS_INCLUDE_DIRS)
 [target.'cfg(target_os = "windows")'.dependencies]
-whisper-rs = { version = "0.13.2", features = ["raw-api"] }
+whisper-rs = { version = "0.16.0", features = ["raw-api"] }
 # The bundled DirectML build of onnxruntime.dll is loaded at run time.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic"] }
 # Accurate speaker labels on any DirectX 12 graphics chip (vendored speakrs patch).
@@ -217,7 +219,7 @@ futures-channel = "0.3.31"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["download-binaries", "tls-native", "copy-dylibs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-whisper-rs = { version = "0.13.2", features = ["raw-api"] }
+whisper-rs = { version = "0.16.0", features = ["raw-api"] }
 futures-channel = "0.3.31"
 
 # Native PipeWire/PulseAudio client for system-audio capture (bypasses cpal's

@@ -701,4 +701,55 @@ mod real_helper_tests {
         engine.unload().await;
         assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
     }
+
+    /// The engine and the real helper with the real model on real speech,
+    /// on whatever chip the helper picks (MEETILY_ASR_DEVICE applies).
+    /// Needs `MEETILY_LLAMA_HELPER`, `MEETILY_QWEN_TEST_MODELS` (folder with
+    /// both .gguf files of the catalog), `MEETILY_QWEN_TEST_AUDIO` (16 kHz
+    /// mono f32le) and `MEETILY_QWEN_TEST_EXPECT` (comma-separated words).
+    #[tokio::test]
+    #[ignore]
+    async fn real_helper_transcribes_speech_with_the_real_model() {
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+        let scratch = tempfile::tempdir().unwrap();
+        let engine = QwenAsrEngine::new(
+            Arc::new(ProcessLauncher::new(PathBuf::from(var("MEETILY_LLAMA_HELPER")))),
+            scratch.path().to_path_buf(),
+        );
+        let dir = PathBuf::from(var("MEETILY_QWEN_TEST_MODELS"));
+        let spec = crate::qwen_asr_engine::catalog::find(crate::qwen_asr_engine::catalog::DEFAULT_MODEL).unwrap();
+        let files = ModelFiles {
+            model: dir.join(spec.model.filename),
+            mmproj: dir.join(spec.mmproj.filename),
+        };
+        let bytes = std::fs::read(var("MEETILY_QWEN_TEST_AUDIO")).unwrap();
+        let samples: Vec<f32> = bytes
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        for round in 1..=2 {
+            let started = std::time::Instant::now();
+            let piece = engine
+                .transcribe(PieceRequest {
+                    files: &files,
+                    samples: &samples,
+                    language: Some("English"),
+                    context: "",
+                })
+                .await
+                .unwrap();
+            println!(
+                "round {round}: {:.1} s of audio in {:.1} s (on_cpu: {}): {}",
+                samples.len() as f64 / SAMPLE_RATE as f64,
+                started.elapsed().as_secs_f64(),
+                piece.on_cpu,
+                piece.text
+            );
+            let lower = piece.text.to_lowercase();
+            for word in var("MEETILY_QWEN_TEST_EXPECT").split(',') {
+                assert!(lower.contains(&word.trim().to_lowercase()), "missing {word:?} in {:?}", piece.text);
+            }
+        }
+        engine.unload().await;
+    }
 }
