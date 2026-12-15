@@ -7,6 +7,8 @@ use ort::session::Session;
 use ort::value::TensorRef;
 use regex::Regex;
 
+use super::session_tuning::SessionTuning;
+
 use std::fs;
 use std::path::Path;
 
@@ -69,9 +71,12 @@ impl Drop for ParakeetModel {
 
 impl ParakeetModel {
     pub fn new<P: AsRef<Path>>(model_dir: P, quantized: bool) -> Result<Self, ParakeetError> {
-        let encoder = Self::init_session(&model_dir, "encoder-model", None, quantized)?;
-        let decoder_joint = Self::init_session(&model_dir, "decoder_joint-model", None, quantized)?;
-        let preprocessor = Self::init_session(&model_dir, "nemo128", None, false)?;
+        let tuning = SessionTuning::from_env();
+        log::info!("Parakeet ONNX Runtime sessions: {tuning}");
+        let encoder = Self::init_session(&model_dir, "encoder-model", &tuning, quantized)?;
+        let decoder_joint =
+            Self::init_session(&model_dir, "decoder_joint-model", &tuning, quantized)?;
+        let preprocessor = Self::init_session(&model_dir, "nemo128", &tuning, false)?;
 
         let (vocab, blank_idx) = Self::load_vocab(&model_dir)?;
         let vocab_size = vocab.len();
@@ -95,7 +100,7 @@ impl ParakeetModel {
     fn init_session<P: AsRef<Path>>(
         model_dir: P,
         model_name: &str,
-        intra_threads: Option<usize>,
+        tuning: &SessionTuning,
         try_quantized: bool,
     ) -> Result<Session, ParakeetError> {
         let environment = crate::onnx_runtime::environment()
@@ -124,16 +129,10 @@ impl ParakeetModel {
             regular_name
         };
 
-        let mut builder = Session::builder(&environment)?
+        let builder = Session::builder(&environment)?
             .with_optimization_level(GraphOptimizationLevel::Level3)?
-            .with_execution_providers(providers)?
-            .with_parallel_execution(true)?;
-
-        if let Some(threads) = intra_threads {
-            builder = builder
-                .with_intra_threads(threads)?
-                .with_inter_threads(threads)?;
-        }
+            .with_execution_providers(providers)?;
+        let mut builder = tuning.apply(builder)?;
 
         let session = builder.commit_from_file(model_dir.as_ref().join(&model_filename))?;
 
@@ -491,5 +490,38 @@ impl ParakeetModel {
         })?;
 
         Ok(timestamped_result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Times a real transcription. Needs a downloaded model and audio:
+    /// MEETILY_PARAKEET_BENCH_DIR=<model folder> MEETILY_PARAKEET_BENCH_PCM=<16 kHz mono s16le file>
+    /// cargo test -p meetily --lib parakeet_engine::model::tests -- --ignored --nocapture
+    /// (MEETILY_PARAKEET_ORT picks the session tuning, see session_tuning.rs).
+    #[test]
+    #[ignore = "needs a downloaded Parakeet model and audio"]
+    fn times_a_real_transcription() {
+        let dir = std::env::var("MEETILY_PARAKEET_BENCH_DIR").expect("model folder");
+        let pcm = std::fs::read(std::env::var("MEETILY_PARAKEET_BENCH_PCM").expect("audio file"))
+            .expect("read audio");
+        let samples: Vec<f32> = pcm
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+            .collect();
+        let mut model = ParakeetModel::new(&dir, true).expect("load model");
+        model.transcribe_samples(samples.clone()).expect("warm-up");
+        let started = std::time::Instant::now();
+        let result = model.transcribe_samples(samples.clone()).expect("transcribe");
+        println!(
+            "{}: {:.2} s for {:.1} s of audio: {}",
+            SessionTuning::from_env(),
+            started.elapsed().as_secs_f64(),
+            samples.len() as f64 / 16_000.0,
+            result.text.chars().take(60).collect::<String>()
+        );
+        assert!(!result.text.trim().is_empty());
     }
 }
