@@ -653,6 +653,15 @@ jobs:
           Write-Host "Ninja: $($ninja.Source) $(& ninja --version)"
           Write-Host "cl.exe: $((Get-Command cl -ErrorAction SilentlyContinue).Source)"
           "CMAKE_GENERATOR=Ninja" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          # With Ninja, cl.exe runs many compiles at once. The shader generator's
+          # own CMake checks then failed with C1041 ("cannot open program
+          # database ... use /FS", run 49697776699). /FS serialises PDB writes;
+          # CMake (inner projects included) and cc-rs both read CFLAGS/CXXFLAGS.
+          "CFLAGS=/FS" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CXXFLAGS=/FS" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          # ggml would wrap cl.exe in ccache when the runner has it; ccache and
+          # MSVC program databases do not mix, and nothing is cached between runs.
+          "GGML_CCACHE=OFF" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Copy Vulkan runtime for bundling
         shell: pwsh
