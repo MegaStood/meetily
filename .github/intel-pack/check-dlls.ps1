@@ -20,7 +20,15 @@ $system = Join-Path $env:SystemRoot 'System32'
 function Get-Dependents([string]$path) {
   $lines = & dumpbin /nologo /dependents $path
   if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $path" }
-  $lines | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' }
+  # Only the names listed under "Image has the following dependencies"
+  # (the header line "Dump of file <path>.dll" also ends in .dll).
+  $inList = $false
+  foreach ($line in $lines) {
+    $text = $line.Trim()
+    if ($text -like 'Image has the following*dependencies*') { $inList = $true; continue }
+    if ($text -eq 'Summary') { $inList = $false; continue }
+    if ($inList -and $text -match '^[^\s\\/:]+\.dll$') { $text }
+  }
 }
 
 $seen = @{}

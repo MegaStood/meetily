@@ -53,9 +53,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache oneAPI
+      - name: Restore oneAPI from the cache
         id: cache-oneapi
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.ONEAPI_ROOT }}
           key: oneapi-${{ env.ONEAPI_VERSION }}-dle-dnnl-${{ runner.os }}
@@ -66,12 +66,39 @@ jobs:
         run: |
           call .github\intel-pack\install-oneapi.bat %ONEAPI_DLE_URL% %ONEAPI_DLE_COMPONENTS% || exit /b 1
 
+      - name: Save oneAPI to the cache
+        # Saved right away, so a later failing step does not cost the next
+        # run the 5-minute install.
+        if: steps.cache-oneapi.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.ONEAPI_ROOT }}
+          key: ${{ steps.cache-oneapi.outputs.cache-primary-key }}
+
       - name: Install Level Zero SDK
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri $env:LEVEL_ZERO_SDK_URL -OutFile level-zero-win-sdk.zip
           Expand-Archive -Path level-zero-win-sdk.zip -DestinationPath C:/level-zero-sdk -Force
           "LEVEL_ZERO_V1_SDK_PATH=C:/level-zero-sdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build the Level Zero loader (ze_loader.dll)
+        # ggml-sycl links to ze_loader.dll. The Intel graphics driver puts one
+        # in System32, but neither oneAPI 2025.3 nor the SDK zip has the DLL,
+        # and the build machine has no Intel driver. Ship one built from the
+        # same release as the SDK; it finds the installed driver by itself.
+        shell: pwsh
+        run: |
+          git clone -q --depth 1 --branch v1.28.2 https://github.com/oneapi-src/level-zero.git D:/level-zero
+          cmake -S D:/level-zero -B D:/level-zero/build -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build D:/level-zero/build --config Release --target ze_loader -j 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = Get-ChildItem D:/level-zero/build -Recurse -Filter ze_loader.dll | Select-Object -First 1
+          if (-not $dll) { Write-Error "ze_loader.dll was not built"; exit 1 }
+          New-Item -ItemType Directory -Force -Path C:/level-zero-sdk/bin | Out-Null
+          Copy-Item $dll.FullName C:/level-zero-sdk/bin/
+          Write-Host "Built $($dll.FullName) ($($dll.Length) bytes)"
 
       - name: Fetch llama.cpp at the crate's commit
         shell: bash
