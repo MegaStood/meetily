@@ -713,10 +713,15 @@ jobs:
         # headers of the same SDK release there when the SDK lacks them.
         shell: pwsh
         run: |
+          # CMake only finds the package under <prefix>/share/cmake/SPIRV-Headers
+          # (or lib/cmake/SPIRV-Headers); the LunarG SDK keeps its copy loose in
+          # Lib/cmake, where find_package does not look.
           $sdk = $env:VULKAN_SDK
-          $found = Get-ChildItem -Path $sdk -Recurse -Filter "SPIRV-HeadersConfig.cmake" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $found = @("share/cmake/SPIRV-Headers", "lib/cmake/SPIRV-Headers") |
+            ForEach-Object { Join-Path $sdk "$_/SPIRV-HeadersConfig.cmake" } |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
           if ($found) {
-            Write-Host "SPIRV-Headers already in the SDK: $($found.FullName)"
+            Write-Host "SPIRV-Headers already where CMake looks: $found"
             exit 0
           }
           $tag = "vulkan-sdk-$($env:VULKAN_SDK_VERSION)"
