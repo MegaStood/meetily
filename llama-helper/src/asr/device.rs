@@ -181,6 +181,35 @@ mod tests {
         assert_eq!(placed.encoder_device.as_deref(), Some("Vulkan0"));
     }
 
+    /// The Intel graphics (SYCL) build: ggml's SYCL backend reports every
+    /// chip as a separate card and sees only Intel graphics, so the automatic
+    /// rule takes the Intel chip there, which is the point of that build.
+    #[test]
+    fn the_sycl_build_takes_the_intel_chip_automatically() {
+        let sycl_list = vec![
+            llama_device(
+                0,
+                "SYCL0",
+                "Intel(R) Graphics",
+                LlamaBackendDeviceType::Gpu,
+                16 << 30,
+            ),
+            llama_device(
+                1,
+                "CPU",
+                "Intel(R) Core(TM) i5-1245U",
+                LlamaBackendDeviceType::Cpu,
+                16 << 30,
+            ),
+        ];
+        let chips = graphics_chips(&sycl_list);
+        let placed = placement(&chips, true, &Preference::Auto);
+        assert_eq!(placed.devices, vec![0]);
+        assert_eq!(placed.encoder_device.as_deref(), Some("SYCL0"));
+        let forced_cpu = placement(&chips, true, &Preference::parse(Some("cpu")));
+        assert!(!forced_cpu.on_gpu());
+    }
+
     #[test]
     fn the_apps_processor_retry_wins_over_everything() {
         let chips = graphics_chips(&laptop());

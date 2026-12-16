@@ -24,6 +24,13 @@ default = []
 metal = ["llama-cpp-2/metal"]
 cuda = ["llama-cpp-2/cuda"]
 vulkan = ["llama-cpp-2/vulkan"]
+# Link against a ggml built outside this crate (shared libraries found through
+# CMAKE_PREFIX_PATH). The crate's own llama.cpp copy has no SYCL sources, so
+# the Intel build compiles ggml with Intel's compiler first and links to it.
+system-ggml = ["llama-cpp-sys-2/system-ggml"]
+# The Intel graphics (oneAPI / SYCL) helper: an outside ggml built with
+# GGML_SYCL=ON, plus the runtime defaults in src/sycl_env.rs.
+sycl = ["system-ggml"]
 
 [profile.release]
 codegen-units = 1

@@ -1,4 +1,5 @@
 mod asr;
+mod sycl_env;
 
 use std::io::{self, BufRead, Write};
 use std::num::NonZeroU32;
@@ -752,6 +753,8 @@ fn use_utf8_file_paths() {}
 
 fn main() -> Result<()> {
     use_utf8_file_paths();
+    #[cfg(feature = "sycl")]
+    sycl_env::apply();
 
     // Get idle timeout from environment variable (default 5 minutes)
     let idle_timeout_secs = std::env::var("LLAMA_IDLE_TIMEOUT")

@@ -1,0 +1,192 @@
+name: "Build Intel graphics pack (SYCL speech helper)"
+
+# Builds llama-helper against a ggml compiled with Intel's oneAPI compiler
+# (SYCL backend) and packs it with the oneAPI runtime files, so Qwen3-ASR can
+# run on Intel graphics without the person installing oneAPI. The normal
+# installers keep the Vulkan helper; this pack sits beside them and is picked
+# with MEETILY_LLAMA_HELPER for now (see .github/intel-pack/README.md).
+#
+# The crate llama-cpp-sys-2 =0.1.147 ships llama.cpp without the SYCL
+# sources, so ggml is built here from the same llama.cpp commit and the
+# helper links to it (llama-helper feature "sycl" = "system-ggml").
+
+on:
+  push:
+    branches:
+      - 'feature/**'
+      - 'claude/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_BACKTRACE: 1
+  CARGO_TERM_COLOR: always
+  # The llama.cpp commit inside llama-cpp-sys-2 0.1.147 (its submodule).
+  LLAMA_CPP_COMMIT: 9e3b928fd8c9d14dbf15a8768b9fdd7e5c721d66
+  # oneAPI as in llama.cpp's current Windows SYCL release job.
+  ONEAPI_DLE_URL: https://registrationcenter-download.intel.com/akdlm/IRC_NAS/b177a006-5cd9-4cb2-807f-8199cc73d53c/intel-deep-learning-essentials-2026.2.0.638_offline.exe
+  ONEAPI_DLE_COMPONENTS: intel.oneapi.win.cpp-dpcpp-common:intel.oneapi.win.mkl.devel:intel.oneapi.win.tbb.devel
+  ONEAPI_ONEDNN_URL: https://registrationcenter-download.intel.com/akdlm/IRC_NAS/8f905666-c85c-43fb-9bd0-2618c7ecd33b/intel-onednn-2026.1.0.622_offline.exe
+  ONEAPI_ONEDNN_COMPONENTS: intel.oneapi.win.dnnl
+  ONEAPI_VERSION: '2026.2'
+  ONEAPI_ROOT: C:/Program Files (x86)/Intel/oneAPI
+  LEVEL_ZERO_SDK_URL: https://github.com/oneapi-src/level-zero/releases/download/v1.34.0/level-zero-win-sdk-1.34.0.zip
+  QWEN_ASR_BASE: https://huggingface.co/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/3b2c29585c2180452ccb14d3b6b58127f352400d
+
+jobs:
+  intel-pack:
+    name: Build the Intel graphics pack
+    if: ${{ github.event_name != 'push' || contains(github.event.head_commit.message, '[intel-pack]') || github.event.head_commit.committer.username == 'web-flow' }}
+    # oneAPI's compiler supports this Visual Studio (2022); llama.cpp builds
+    # its SYCL release on the same image.
+    runs-on: windows-2022
+    env:
+      CARGO_TARGET_DIR: D:/t
+      GGML_PREFIX: D:/ggml-sycl
+      PACK_DIR: D:/pack/meetily-intel-graphics
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache oneAPI
+        id: cache-oneapi
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.ONEAPI_ROOT }}
+          key: oneapi-${{ env.ONEAPI_VERSION }}-dle-dnnl-${{ runner.os }}
+
+      - name: Install oneAPI (compiler, MKL, TBB, oneDNN)
+        if: steps.cache-oneapi.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          call .github\intel-pack\install-oneapi.bat %ONEAPI_DLE_URL% %ONEAPI_DLE_COMPONENTS% || exit /b 1
+          call .github\intel-pack\install-oneapi.bat %ONEAPI_ONEDNN_URL% %ONEAPI_ONEDNN_COMPONENTS% || exit /b 1
+
+      - name: Install Level Zero SDK
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri $env:LEVEL_ZERO_SDK_URL -OutFile level-zero-win-sdk.zip
+          Expand-Archive -Path level-zero-win-sdk.zip -DestinationPath C:/level-zero-sdk -Force
+          "LEVEL_ZERO_V1_SDK_PATH=C:/level-zero-sdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Fetch llama.cpp at the crate's commit
+        shell: bash
+        run: |
+          git init -q D:/llama.cpp
+          cd D:/llama.cpp
+          git remote add origin https://github.com/ggml-org/llama.cpp
+          git fetch -q --depth 1 origin "$LLAMA_CPP_COMMIT"
+          git checkout -q FETCH_HEAD
+          # ggml's standalone build wants a pkg-config template that only the
+          # ggml repository has; the helper does not use pkg-config.
+          printf 'prefix=@CMAKE_INSTALL_PREFIX@\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: ggml\nDescription: ggml\nVersion: 0.0.0\nLibs: -L${libdir} -lggml\nCflags: -I${includedir}\n' > ggml/ggml.pc.in
+          git log -1 --format='llama.cpp %H %cd'
+
+      - name: Build ggml with SYCL (Intel compiler)
+        shell: cmd
+        run: |
+          call "%ONEAPI_ROOT%\setvars.bat" intel64 --force
+          rem Shared libraries, backends linked in (not loaded as plug-ins):
+          rem ggml.dll -> ggml-sycl.dll + ggml-cpu.dll. Portable kernels
+          rem (spir64, compiled for the chip on first use) so one file serves
+          rem Iris Xe (11th-14th gen) and Core Ultra graphics. FP32 like the
+          rem Vulkan and processor paths, so the text should match them.
+          rem LLAMAFILE ON as in the crate's own build (standalone ggml
+          rem defaults it OFF): processor fallback text then matches too.
+          cmake -G Ninja -S D:/llama.cpp/ggml -B D:/ggml-build ^
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=icx ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=OFF ^
+            -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=ON ^
+            -DGGML_SYCL=ON -DGGML_SYCL_TARGET=INTEL -DGGML_SYCL_F16=OFF ^
+            -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF ^
+            -DCMAKE_INSTALL_PREFIX=%GGML_PREFIX% || exit /b 1
+          cmake --build D:/ggml-build -j %NUMBER_OF_PROCESSORS% || exit /b 1
+          cmake --install D:/ggml-build || exit /b 1
+          dir "%GGML_PREFIX%\bin" "%GGML_PREFIX%\lib"
+
+      - name: Install Rust 1.99.1
+        # Same pin as build-windows.yml.
+        uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build llama-helper against that ggml
+        shell: pwsh
+        run: |
+          $env:CMAKE_PREFIX_PATH = $env:GGML_PREFIX
+          # As in build-windows.yml: the helper never uses HTTPS.
+          $env:CMAKE_DISABLE_FIND_PACKAGE_OpenSSL = "TRUE"
+          cargo build --release --locked -p llama-helper --features sycl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Assemble the pack
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:PACK_DIR | Out-Null
+          Copy-Item "$env:CARGO_TARGET_DIR/release/llama-helper.exe" $env:PACK_DIR
+          Copy-Item "$env:GGML_PREFIX/bin/*.dll" $env:PACK_DIR
+          Copy-Item .github/intel-pack/README.md $env:PACK_DIR
+          & .github/intel-pack/collect-runtime.ps1 -OneApiRoot $env:ONEAPI_ROOT -PackDir $env:PACK_DIR -LevelZeroSdk $env:LEVEL_ZERO_V1_SDK_PATH
+          $files = Get-ChildItem $env:PACK_DIR -File
+          $total = ($files | Measure-Object Length -Sum).Sum
+          Write-Host ("Pack: {0} files, {1:N0} MB" -f $files.Count, ($total / 1MB))
+          "## Intel graphics pack`n`n$($files.Count) files, $([math]::Round($total / 1MB)) MB unpacked`n" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $files | Sort-Object Length -Descending | ForEach-Object { "| $($_.Name) | $([math]::Round($_.Length / 1MB, 1)) MB |" } |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Set up the Visual Studio tools (dumpbin)
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Check that every start-up DLL is in the pack
+        shell: pwsh
+        run: .github/intel-pack/check-dlls.ps1 -PackDir $env:PACK_DIR -Start llama-helper.exe
+
+      - name: List SYCL devices (none expected on this machine)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          # The build machine has no Intel graphics; this shows the runtime starts.
+          & "$env:PACK_DIR/sycl-ls.exe" --verbose 2>&1 | Select-Object -First 40
+
+      - name: Download Qwen3-ASR
+        shell: pwsh
+        run: |
+          $dir = 'D:/models/qwen3-asr-1.7b-q8'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          foreach ($name in 'Qwen3-ASR-1.7B-Q8_0.gguf', 'mmproj-Qwen3-ASR-1.7B-Q8_0.gguf') {
+            curl.exe -sSL --retry 4 -o "$dir/$name" "$env:QWEN_ASR_BASE/$name"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Get-ChildItem $dir | ForEach-Object { Write-Host "$($_.Name) $($_.Length)" }
+
+      - name: Make the spoken sample
+        shell: powershell
+        run: |
+          .\.github\smoke-windows\make-sample.ps1 `
+            -ScriptJson .github/smoke-windows/sample-script.json `
+            -OutWav D:/sample.wav
+
+      - name: Transcribe with the pack's helper (processor; no Intel graphics here)
+        shell: pwsh
+        run: |
+          # helper-check.mjs finds the helper next to --app-exe.
+          node .github/smoke-windows/helper-check.mjs `
+            --app-exe "$env:PACK_DIR/meetily.exe" `
+            --sample D:/sample.wav `
+            --models D:/models/qwen3-asr-1.7b-q8 `
+            --out D:/intel-pack-check
+          $code = $LASTEXITCODE
+          Get-Content D:/intel-pack-check/helper-output.log -ErrorAction SilentlyContinue | Select-Object -First 60
+          exit $code
+
+      - name: Upload the pack
+        uses: actions/upload-artifact@v4
+        with:
+          name: meetily-intel-graphics-pack
+          path: ${{ env.PACK_DIR }}
+          compression-level: 9
+          retention-days: 30
