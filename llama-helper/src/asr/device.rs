@@ -4,6 +4,7 @@
 //! app. This module turns llama.cpp's device list into that crate's terms and
 //! its answer into the settings llama.cpp and the audio encoder take.
 
+use super::c_env;
 use asr_device::{choose, describe_list, Choice, GpuDevice, GpuKind, Preference};
 use llama_cpp_2::{list_llama_ggml_backend_devices, LlamaBackendDevice, LlamaBackendDeviceType};
 
@@ -92,11 +93,10 @@ pub fn place_for_this_process(app_allows_gpu: bool) -> Placement {
     } else {
         eprintln!("🎮 Speech model runs on: processor [the app asked for it]");
     }
-    match &placement.encoder_device {
-        // The helper is single-threaded when it loads a model, so nothing
-        // reads the environment at the same time.
-        Some(name) => std::env::set_var(ENCODER_DEVICE_ENV, name),
-        None => std::env::remove_var(ENCODER_DEVICE_ENV),
+    // The helper is single-threaded when it loads a model, so nothing reads
+    // the environment at the same time. A ggml device name holds no NUL.
+    if let Err(error) = c_env::set(ENCODER_DEVICE_ENV, placement.encoder_device.as_deref()) {
+        eprintln!("⚠️ Could not point the audio encoder at the chosen chip: {error}");
     }
     placement
 }
