@@ -362,9 +362,11 @@ impl WhisperEngine {
                 // Enhanced acceleration status reporting
                 let acceleration_status = acceleration.status_label();
 
-                log::info!("Successfully loaded model: {} with {} (Performance Tier: {:?}, Beam Size: {}, Threads: {:?})",
+                // Threads: the count set on every transcription (`acceleration.n_threads`),
+                // not the unused `adaptive_config.max_threads`.
+                log::info!("Successfully loaded model: {} with {} (Performance Tier: {:?}, Beam Size: {}, Threads: {})",
                           model_name, acceleration_status, hardware_profile.performance_tier,
-                          adaptive_config.beam_size, adaptive_config.max_threads);
+                          adaptive_config.beam_size, acceleration.n_threads);
                 Ok(())
             },
             ModelStatus::Missing => {
@@ -631,12 +633,6 @@ impl WhisperEngine {
         params.set_max_len(200);
         params.set_single_segment(false);
         params.set_n_threads(self.n_threads.load(std::sync::atomic::Ordering::Relaxed));
-
-        // Set thread count based on hardware (if supported by whisper.cpp)
-        if let Some(_max_threads) = adaptive_config.max_threads {
-            // Note: whisper.cpp may or may not expose thread control through params
-            // Removed debug log to reduce I/O overhead in transcription hot path
-        }
 
         let duration_seconds = audio_data.len() as f64 / 16000.0;
         let is_partial = duration_seconds < 15.0; // Consider chunks under 15s as partial
