@@ -1,4 +1,4 @@
-use asr_device::{Choice, GpuDevice};
+use asr_device::{Choice, GpuDevice, GpuKind};
 
 use crate::audio::{GpuType, PerformanceTier};
 
@@ -48,6 +48,8 @@ pub struct WhisperContextAcceleration {
     pub use_gpu: bool,
     pub flash_attn: bool,
     pub gpu_device: i32,
+    /// Processor threads for each transcription (`FullParams::n_threads`).
+    pub n_threads: i32,
 }
 
 impl WhisperContextAcceleration {
@@ -86,7 +88,29 @@ pub fn whisper_context_acceleration_for(
         use_gpu,
         flash_attn: use_gpu && flash_attn,
         gpu_device: 0,
+        n_threads: WHISPER_DEFAULT_THREADS,
     }
+}
+
+/// whisper.cpp's own default (`min(4, cores)`), which the app always used.
+const WHISPER_DEFAULT_THREADS: i32 = 4;
+
+/// Most threads given to Whisper on the processor; more brings little and
+/// leaves the rest of the app short.
+const WHISPER_MAX_PROCESSOR_THREADS: usize = 12;
+
+/// Threads for Whisper: whisper.cpp's default of 4 when a graphics chip does
+/// the work; on the processor half the logical cores, at least 4 (or all of
+/// them on smaller machines) and at most 12. On a 24-core Core Ultra 9 275HX
+/// the 12-minute memo took 708 s with 4 threads.
+pub fn whisper_threads(use_gpu: bool, logical_cores: usize) -> i32 {
+    let cores = logical_cores.max(1);
+    let threads = if use_gpu {
+        WHISPER_DEFAULT_THREADS as usize
+    } else {
+        (cores / 2).clamp(WHISPER_DEFAULT_THREADS as usize, WHISPER_MAX_PROCESSOR_THREADS)
+    };
+    threads.min(cores) as i32
 }
 
 impl WhisperContextAcceleration {
@@ -108,6 +132,13 @@ impl WhisperContextAcceleration {
             Some(position) => Self {
                 use_gpu: true,
                 gpu_device: position as i32,
+                // Timed on Richard's PC (12-minute memo): RTX 5090 25.7 s
+                // with flash attention, 30.6 s without; Intel integrated
+                // graphics 286 s without, 711 s with.
+                flash_attn: match self.compiled_backend {
+                    WhisperCompiledBackend::Vulkan => chips[position].kind == GpuKind::Discrete,
+                    _ => self.flash_attn,
+                },
                 ..self
             },
             None => Self {
@@ -116,6 +147,14 @@ impl WhisperContextAcceleration {
                 gpu_device: 0,
                 ..self
             },
+        }
+    }
+
+    /// Sets the processor threads for this machine (see [`whisper_threads`]).
+    pub fn with_threads(self, logical_cores: usize) -> Self {
+        Self {
+            n_threads: whisper_threads(self.use_gpu, logical_cores),
+            ..self
         }
     }
 
@@ -204,7 +243,7 @@ mod tests {
         }
     }
 
-    use asr_device::{choose, GpuKind, Preference};
+    use asr_device::{choose, Preference};
 
     fn chip(index: usize, description: &str, kind: GpuKind, gb: u64) -> GpuDevice {
         GpuDevice {
@@ -292,5 +331,42 @@ mod tests {
         assert!(vulkan().with_flash_attn_override(Some("maybe")).flash_attn);
         let cpu = vulkan().with_device_choice(&choose(&[], &Preference::Auto), &[]);
         assert!(!cpu.with_flash_attn_override(Some("1")).flash_attn);
+    }
+
+    #[test]
+    fn flash_attention_follows_the_kind_of_chip() {
+        let chips = laptop();
+        let card = vulkan().with_device_choice(&choose(&chips, &Preference::Auto), &chips);
+        assert!(card.flash_attn, "separate card: on");
+        let intel = vulkan().with_device_choice(&choose(&chips, &Preference::parse(Some("intel"))), &chips);
+        assert!(intel.use_gpu);
+        assert!(!intel.flash_attn, "integrated chip: off");
+        assert!(intel.with_flash_attn_override(Some("1")).flash_attn, "the switch still wins");
+
+        let intel_only = vec![chip(0, "Intel(R) Graphics", GpuKind::Integrated, 16)];
+        let auto = vulkan().with_device_choice(&choose(&intel_only, &Preference::Auto), &intel_only);
+        assert!(auto.use_gpu, "Whisper takes an integrated chip by itself");
+        assert!(!auto.flash_attn);
+    }
+
+    #[test]
+    fn threads_stay_at_four_on_a_chip_and_grow_on_the_processor() {
+        assert_eq!(whisper_threads(true, 24), 4);
+        assert_eq!(whisper_threads(false, 24), 12);
+        assert_eq!(whisper_threads(false, 64), 12);
+        assert_eq!(whisper_threads(false, 16), 8);
+        assert_eq!(whisper_threads(false, 8), 4);
+        assert_eq!(whisper_threads(false, 2), 2);
+        assert_eq!(whisper_threads(false, 0), 1);
+
+        let chips = laptop();
+        let cpu = vulkan()
+            .with_device_choice(&choose(&chips, &Preference::Cpu), &chips)
+            .with_threads(24);
+        assert_eq!(cpu.n_threads, 12);
+        let gpu = vulkan()
+            .with_device_choice(&choose(&chips, &Preference::Auto), &chips)
+            .with_threads(24);
+        assert_eq!(gpu.n_threads, 4);
     }
 }

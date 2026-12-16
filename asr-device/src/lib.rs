@@ -7,8 +7,15 @@
 //! always agree:
 //!
 //! 1. A separate card, the one with the most memory.
-//! 2. Otherwise an integrated chip, the one with the most memory.
+//! 2. Otherwise an integrated chip, the one with the most memory, for an
+//!    engine whose [`AutoRule`] allows it.
 //! 3. Otherwise the processor.
+//!
+//! Timed on a Core Ultra 9 275HX with its Intel graphics and an RTX 5090
+//! (12-minute memo): Whisper took 286 s on the Intel chip (flash attention
+//! off) against 708 s on the processor, but Qwen3-ASR took 317 s on the Intel
+//! chip against 202 s on the processor. So Whisper may pick an integrated
+//! chip by itself and Qwen3-ASR may not.
 //!
 //! The environment variable [`DEVICE_ENV`] overrides the rule for tests on a
 //! real PC: `cpu`, a part of the chip's name (`nvidia`, `intel`, `rtx`), or
@@ -44,6 +51,16 @@ pub struct GpuDevice {
     /// Memory in bytes, as the driver reports it (shared memory for an
     /// integrated chip).
     pub total_memory: u64,
+}
+
+/// What an engine's automatic choice may pick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoRule {
+    /// A separate card, else an integrated chip, else the processor.
+    AnyGraphicsChip,
+    /// A separate card, else the processor: integrated chips are slower
+    /// than the processor for this engine. They can still be asked for.
+    SeparateCardOnly,
 }
 
 /// What the person (or a test) asked for.
@@ -98,6 +115,8 @@ pub enum Reason {
     NotFound(String),
     /// There is no graphics chip with a working driver.
     NoGraphicsChip,
+    /// Only integrated chips, which this engine runs faster without.
+    IntegratedSlower,
 }
 
 /// Where the speech model will run.
@@ -126,6 +145,9 @@ impl fmt::Display for Choice {
                 format!("{DEVICE_ENV}={asked} matched no graphics chip, automatic")
             }
             Reason::NoGraphicsChip => "no graphics chip with a Vulkan driver".to_string(),
+            Reason::IntegratedSlower => {
+                "only integrated graphics, slower than the processor for this engine".to_string()
+            }
         };
         match self {
             Self::Gpu { device, reason } => write!(
@@ -159,19 +181,26 @@ pub fn describe_list(devices: &[GpuDevice]) -> String {
         .join("; ")
 }
 
-/// Applies `preference` to `devices` (in ggml's order).
+/// Applies `preference` to `devices` (in ggml's order), with the automatic
+/// rule [`AutoRule::AnyGraphicsChip`].
 pub fn choose(devices: &[GpuDevice], preference: &Preference) -> Choice {
+    choose_with(devices, preference, AutoRule::AnyGraphicsChip)
+}
+
+/// Applies `preference` to `devices` (in ggml's order). `rule` limits only
+/// the automatic choice; a chip asked for by name or position is used.
+pub fn choose_with(devices: &[GpuDevice], preference: &Preference, rule: AutoRule) -> Choice {
     match preference {
         Preference::Cpu => Choice::Cpu {
             reason: Reason::Requested,
         },
-        Preference::Auto => automatic(devices, Reason::Auto),
+        Preference::Auto => automatic(devices, rule, Reason::Auto),
         Preference::Position(position) => match devices.get(*position) {
             Some(device) => Choice::Gpu {
                 device: device.clone(),
                 reason: Reason::Requested,
             },
-            None => automatic(devices, Reason::NotFound(format!("gpu:{position}"))),
+            None => automatic(devices, rule, Reason::NotFound(format!("gpu:{position}"))),
         },
         Preference::Named(text) => {
             let matching: Vec<GpuDevice> = devices
@@ -187,21 +216,27 @@ pub fn choose(devices: &[GpuDevice], preference: &Preference) -> Choice {
                     device: device.clone(),
                     reason: Reason::Requested,
                 },
-                None => automatic(devices, Reason::NotFound(text.clone())),
+                None => automatic(devices, rule, Reason::NotFound(text.clone())),
             }
         }
     }
 }
 
-fn automatic(devices: &[GpuDevice], reason: Reason) -> Choice {
-    match best(devices) {
+fn automatic(devices: &[GpuDevice], rule: AutoRule, reason: Reason) -> Choice {
+    let allowed: Vec<GpuDevice> = devices
+        .iter()
+        .filter(|d| rule == AutoRule::AnyGraphicsChip || d.kind == GpuKind::Discrete)
+        .cloned()
+        .collect();
+    match best(&allowed) {
         Some(device) => Choice::Gpu {
             device: device.clone(),
             reason,
         },
         None => Choice::Cpu {
             reason: match reason {
-                Reason::Auto => Reason::NoGraphicsChip,
+                Reason::Auto if devices.is_empty() => Reason::NoGraphicsChip,
+                Reason::Auto => Reason::IntegratedSlower,
                 other => other,
             },
         },
@@ -391,5 +426,53 @@ mod tests {
         assert!(choose(&[], &Preference::Auto)
             .to_string()
             .contains("no graphics chip with a Vulkan driver"));
+    }
+
+    #[test]
+    fn separate_card_only_still_takes_the_card() {
+        let choice = choose_with(&laptop(), &Preference::Auto, AutoRule::SeparateCardOnly);
+        assert_eq!(chosen(&choice), Some("NVIDIA GeForce RTX 5090 Laptop GPU"));
+    }
+
+    #[test]
+    fn separate_card_only_prefers_the_processor_to_an_integrated_chip() {
+        let intel_only = vec![device(1, "Intel(R) Graphics", GpuKind::Integrated, 16)];
+        let choice = choose_with(&intel_only, &Preference::Auto, AutoRule::SeparateCardOnly);
+        assert_eq!(
+            choice,
+            Choice::Cpu {
+                reason: Reason::IntegratedSlower
+            }
+        );
+        assert!(choice.to_string().contains("slower than the processor"));
+        let none = choose_with(&[], &Preference::Auto, AutoRule::SeparateCardOnly);
+        assert_eq!(
+            none,
+            Choice::Cpu {
+                reason: Reason::NoGraphicsChip
+            }
+        );
+    }
+
+    #[test]
+    fn separate_card_only_still_obeys_a_request_for_the_integrated_chip() {
+        let intel_only = vec![device(1, "Intel(R) Graphics", GpuKind::Integrated, 16)];
+        let choice = choose_with(
+            &intel_only,
+            &Preference::parse(Some("intel")),
+            AutoRule::SeparateCardOnly,
+        );
+        assert_eq!(chosen(&choice), Some("Intel(R) Graphics"));
+        let unknown = choose_with(
+            &intel_only,
+            &Preference::parse(Some("nvidia")),
+            AutoRule::SeparateCardOnly,
+        );
+        assert_eq!(
+            unknown,
+            Choice::Cpu {
+                reason: Reason::NotFound("nvidia".to_string())
+            }
+        );
     }
 }

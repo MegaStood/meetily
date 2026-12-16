@@ -63,8 +63,15 @@ Whisper (in the app) and Qwen3-ASR (in `llama-helper`) follow one rule from the
 for example an Intel integrated chip and an NVIDIA card:
 
 1. A separate card, the one with the most memory.
-2. Otherwise an integrated chip.
+2. Otherwise an integrated chip, for Whisper only. Qwen3-ASR runs faster on
+   the processor than on integrated graphics (Core Ultra 9 275HX, 12-minute
+   memo: 202 s against 317 s), while Whisper runs faster on them (286 s
+   against 708 s).
 3. Otherwise the processor (also when no Vulkan driver is installed).
+
+Whisper uses flash attention on a separate card and not on an integrated chip
+(RTX 5090: 25.7 s with, 30.6 s without; Intel graphics: 286 s without, 711 s
+with). On the processor Whisper uses half the logical cores, 4 to 12 threads.
 
 Both engines log the chips they see and the one they use. For testing, two
 environment variables override the defaults:
@@ -72,7 +79,7 @@ environment variables override the defaults:
 | Variable | Values | Effect |
 | --- | --- | --- |
 | `MEETILY_ASR_DEVICE` | `auto`, `cpu`, part of a chip name (`nvidia`, `intel`), or `gpu:N` | Chip for Whisper and Qwen3-ASR |
-| `MEETILY_WHISPER_FLASH_ATTN` | `1` or `0` | Whisper flash attention (on by default with Vulkan) |
+| `MEETILY_WHISPER_FLASH_ATTN` | `1` or `0` | Whisper flash attention (by default on for a separate card, off for an integrated chip) |
 
 If Qwen3-ASR fails on the chip, the app retries on the processor until it restarts.
 

@@ -5,7 +5,7 @@
 //! its answer into the settings llama.cpp and the audio encoder take.
 
 use super::c_env;
-use asr_device::{choose, describe_list, Choice, GpuDevice, GpuKind, Preference};
+use asr_device::{choose_with, describe_list, AutoRule, Choice, GpuDevice, GpuKind, Preference};
 use llama_cpp_2::{list_llama_ggml_backend_devices, LlamaBackendDevice, LlamaBackendDeviceType};
 
 /// Asks llama.cpp to put every layer on the chosen chip.
@@ -65,7 +65,10 @@ pub fn placement(chips: &[GpuDevice], app_allows_gpu: bool, preference: &Prefere
     } else {
         Preference::Cpu
     };
-    let choice = choose(chips, &preference);
+    // On an Intel Core Ultra 9 275HX, Qwen3-ASR ran a 12-minute memo in
+    // 202 s on the processor and 317 s on its integrated graphics, so the
+    // automatic choice takes only a separate card.
+    let choice = choose_with(chips, &preference, AutoRule::SeparateCardOnly);
     match choice.device() {
         Some(device) => Placement {
             gpu_layers: ALL_GPU_LAYERS,
@@ -206,5 +209,39 @@ mod tests {
         );
         assert_eq!(placed.gpu_layers, 0);
         assert!(placed.devices.is_empty());
+    }
+
+    #[test]
+    fn an_intel_only_pc_runs_qwen_on_the_processor_unless_asked() {
+        let intel_only = vec![
+            llama_device(
+                0,
+                "Vulkan0",
+                "Intel(R) Graphics",
+                LlamaBackendDeviceType::IntegratedGpu,
+                16 << 30,
+            ),
+            llama_device(
+                1,
+                "CPU",
+                "Intel(R) Core(TM) Ultra 7",
+                LlamaBackendDeviceType::Cpu,
+                32 << 30,
+            ),
+        ];
+        let chips = graphics_chips(&intel_only);
+        let auto = placement(&chips, true, &Preference::Auto);
+        assert_eq!(
+            auto.choice,
+            Choice::Cpu {
+                reason: Reason::IntegratedSlower
+            }
+        );
+        assert_eq!(auto.gpu_layers, 0);
+        assert!(!auto.on_gpu());
+
+        let asked = placement(&chips, true, &Preference::parse(Some("intel")));
+        assert_eq!(asked.devices, vec![0]);
+        assert_eq!(asked.encoder_device.as_deref(), Some("Vulkan0"));
     }
 }

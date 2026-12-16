@@ -73,6 +73,8 @@ pub struct WhisperEngine {
     available_models: Arc<RwLock<HashMap<String, ModelInfo>>>,
     // A model remains active until its owning worker has completed cleanup.
     active_downloads: Arc<Mutex<HashMap<String, Arc<ActiveDownload>>>>,
+    /// Processor threads per transcription, set when a model is loaded.
+    n_threads: Arc<std::sync::atomic::AtomicI32>,
     #[cfg(test)]
     download_state_test_hook: std::sync::Mutex<Option<Arc<DownloadStateTestHook>>>,
 }
@@ -181,6 +183,7 @@ impl WhisperEngine {
             models_dir,
             current_context: Arc::new(RwLock::new(None)),
             current_model: Arc::new(RwLock::new(None)),
+            n_threads: Arc::new(std::sync::atomic::AtomicI32::new(4)),
             available_models: Arc::new(RwLock::new(HashMap::new())),
             active_downloads: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
@@ -320,7 +323,9 @@ impl WhisperEngine {
                     hardware_profile.performance_tier,
                 )
                 .with_device_choice(&choice, &chips)
-                .with_flash_attn_override(std::env::var(FLASH_ATTN_ENV).ok().as_deref());
+                .with_flash_attn_override(std::env::var(FLASH_ATTN_ENV).ok().as_deref())
+                .with_threads(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));
+                self.n_threads.store(acceleration.n_threads, std::sync::atomic::Ordering::Relaxed);
 
                 let context_param = WhisperContextParameters {
                     use_gpu: acceleration.use_gpu,
@@ -330,12 +335,13 @@ impl WhisperEngine {
                 };
 
                 log::info!(
-                    "Whisper acceleration decision: compiled_backend={} runtime_detected_gpu={:?} use_gpu={} flash_attn={} gpu_device={}",
+                    "Whisper acceleration decision: compiled_backend={} runtime_detected_gpu={:?} use_gpu={} flash_attn={} gpu_device={} threads={}",
                     acceleration.compiled_backend.as_str(),
                     acceleration.runtime_detected_gpu,
                     acceleration.use_gpu,
                     acceleration.flash_attn,
                     acceleration.gpu_device,
+                    acceleration.n_threads,
                 );
 
                 // PERFORMANCE: Suppress verbose C library logs during model loading
@@ -624,6 +630,7 @@ impl WhisperEngine {
         params.set_no_speech_thold(0.55);
         params.set_max_len(200);
         params.set_single_segment(false);
+        params.set_n_threads(self.n_threads.load(std::sync::atomic::Ordering::Relaxed));
 
         // Set thread count based on hardware (if supported by whisper.cpp)
         if let Some(_max_threads) = adaptive_config.max_threads {
@@ -725,6 +732,7 @@ impl WhisperEngine {
         params.set_no_speech_thold(0.55);
         params.set_max_len(200);
         params.set_single_segment(false);
+        params.set_n_threads(self.n_threads.load(std::sync::atomic::Ordering::Relaxed));
 
         let mut state = ctx.create_state()?;
         state.full(params, &audio_data)?;
