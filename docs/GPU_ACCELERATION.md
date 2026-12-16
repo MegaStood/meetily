@@ -75,3 +75,7 @@ environment variables override the defaults:
 | `MEETILY_WHISPER_FLASH_ATTN` | `1` or `0` | Whisper flash attention (on by default with Vulkan) |
 
 If Qwen3-ASR fails on the chip, the app retries on the processor until it restarts.
+
+The Windows workflow builds both the app (whisper-rs) and `llama-helper` with
+`--features vulkan`. llama.cpp's Vulkan build needs the SPIRV-Headers CMake
+package; the workflow installs it into `VULKAN_SDK/share/cmake/SPIRV-Headers`.
