@@ -551,7 +551,7 @@ jobs:
         with:
           workspaces: ". -> target"
           prefix-key: windows-portable-v1
-          key: windows-x64-vulkan-v2
+          key: windows-x64-vulkan-v3-ninja
 
       - name: Install Vulkan SDK
         uses: humbletim/install-vulkan-sdk@v1.2
@@ -626,6 +626,33 @@ jobs:
 
           Write-Host ""
           Write-Host "=== Vulkan SDK Configuration Complete ==="
+
+      - name: Set up the MSVC developer environment
+        # For the Ninja generator below: it needs cl.exe and the MSVC
+        # include/lib paths in the environment of every later step.
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Use Ninja for the ggml CMake builds
+        # whisper.cpp 1.8 and llama.cpp build their Vulkan shader generator as
+        # a CMake ExternalProject. Under the Visual Studio generator its install
+        # step runs before its configure step ("Not a file: .../vulkan-shaders-
+        # gen-build/cmake_install.cmake", run 49693763399), even with one job.
+        # Ninja orders the steps correctly. whisper-rs-sys and llama-cpp-sys-2
+        # (the only CMake builds here) read CMAKE_GENERATOR through cmake-rs.
+        shell: pwsh
+        run: |
+          $ninja = Get-Command ninja -ErrorAction SilentlyContinue
+          if (-not $ninja) {
+            Write-Host "Ninja not on PATH; installing it with pip"
+            python -m pip install --quiet ninja
+            $ninja = Get-Command ninja -ErrorAction SilentlyContinue
+          }
+          if (-not $ninja) { Write-Error "Ninja not found"; exit 1 }
+          Write-Host "Ninja: $($ninja.Source) $(& ninja --version)"
+          Write-Host "cl.exe: $((Get-Command cl -ErrorAction SilentlyContinue).Source)"
+          "CMAKE_GENERATOR=Ninja" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Copy Vulkan runtime for bundling
         shell: pwsh
@@ -743,8 +770,8 @@ jobs:
           # Intel or Nvidia graphics chip. Without a Vulkan driver llama.cpp
           # lists no chip and the helper runs on the processor; the app also
           # retries on the processor if the chip fails.
-          # Upstream Meetily once saw a CMake race in this build (llama-cpp-sys-2
-          # with Vulkan), so a failed first attempt is retried with one job.
+          # The Vulkan shader generator needs the Ninja generator (step above);
+          # a failed first attempt is still retried once with one job.
 
           # llama.cpp's bundled cpp-httplib does not compile against OpenSSL 4 (const X509_NAME); the helper never uses HTTPS, so build it without OpenSSL.
           $env:CMAKE_DISABLE_FIND_PACKAGE_OpenSSL = "TRUE"
