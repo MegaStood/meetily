@@ -79,3 +79,6 @@ If Qwen3-ASR fails on the chip, the app retries on the processor until it restar
 The Windows workflow builds both the app (whisper-rs) and `llama-helper` with
 `--features vulkan`. llama.cpp's Vulkan build needs the SPIRV-Headers CMake
 package; the workflow installs it into `VULKAN_SDK/share/cmake/SPIRV-Headers`.
+whisper.cpp and llama.cpp build their Vulkan shader generator as a CMake
+ExternalProject, so the workflow uses the Ninja generator (the Visual Studio
+generator ran its steps out of order) with `/FS` and without ccache.
