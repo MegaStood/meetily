@@ -108,6 +108,9 @@ jobs:
           git remote add origin https://github.com/ggml-org/llama.cpp
           git fetch -q --depth 1 origin "$LLAMA_CPP_COMMIT"
           git checkout -q FETCH_HEAD
+          # Without any Intel graphics ggml-sycl threw out of its start-up and
+          # the helper aborted (run 49836188529); report no devices instead.
+          git apply --verbose "$GITHUB_WORKSPACE/.github/intel-pack/ggml-sycl-no-device.patch"
           # ggml's standalone build wants a pkg-config template that only the
           # ggml repository has; the helper does not use pkg-config.
           printf 'prefix=@CMAKE_INSTALL_PREFIX@\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: ggml\nDescription: ggml\nVersion: 0.0.0\nLibs: -L${libdir} -lggml\nCflags: -I${includedir}\n' > ggml/ggml.pc.in
