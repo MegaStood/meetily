@@ -26,29 +26,46 @@ env:
   CARGO_TERM_COLOR: always
   # The llama.cpp commit inside llama-cpp-sys-2 0.1.147 (its submodule).
   LLAMA_CPP_COMMIT: 9e3b928fd8c9d14dbf15a8768b9fdd7e5c721d66
-  # oneAPI 2025.3.3, pinned: the last release before oneDNN 2026 deprecated
-  # its tuning for 11th-14th gen Core graphics (Iris Xe, as in the i5-1245U),
-  # and the one llama.cpp's SYCL CI used at this llama.cpp commit. It covers
-  # Core Ultra graphics (Meteor/Arrow Lake) too. One installer brings the
-  # compiler, oneMKL, TBB and oneDNN.
-  ONEAPI_DLE_URL: https://registrationcenter-download.intel.com/akdlm/IRC_NAS/b60765d1-2b85-4e85-86b6-cb0e9563a699/intel-deep-learning-essentials-2025.3.3.18_offline.exe
-  ONEAPI_DLE_COMPONENTS: intel.oneapi.win.cpp-dpcpp-common:intel.oneapi.win.mkl.devel:intel.oneapi.win.dnnl:intel.oneapi.win.tbb.devel
-  ONEAPI_VERSION: '2025.3.3'
   ONEAPI_ROOT: C:/Program Files (x86)/Intel/oneAPI
-  LEVEL_ZERO_SDK_URL: https://github.com/oneapi-src/level-zero/releases/download/v1.28.2/level-zero-win-sdk-1.28.2.zip
   QWEN_ASR_BASE: https://huggingface.co/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/3b2c29585c2180452ccb14d3b6b58127f352400d
 
 jobs:
   intel-pack:
-    name: Build the Intel graphics pack
+    name: Intel graphics pack (oneAPI ${{ matrix.oneapi }})
     if: ${{ github.event_name != 'push' || contains(github.event.head_commit.message, '[intel-pack]') || github.event.head_commit.committer.username == 'web-flow' }}
     # oneAPI's compiler supports this Visual Studio (2022); llama.cpp builds
     # its SYCL release on the same image.
     runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Default: the last release before oneDNN 2026 deprecated its
+          # tuning for 11th-14th gen graphics, the one llama.cpp's SYCL CI
+          # used at this llama.cpp commit, and still supported on Windows 10.
+          - oneapi: '2025.3.3'
+            dle_url: https://registrationcenter-download.intel.com/akdlm/IRC_NAS/b60765d1-2b85-4e85-86b6-cb0e9563a699/intel-deep-learning-essentials-2025.3.3.18_offline.exe
+            dle_components: intel.oneapi.win.cpp-dpcpp-common:intel.oneapi.win.mkl.devel:intel.oneapi.win.dnnl:intel.oneapi.win.tbb.devel
+            onednn_url: ''
+            level_zero: '1.28.2'
+          # For comparison: the 2026.1 line (DPC++ 2026.1.x), the newest that
+          # still runs on Windows 10 (2026.2 dropped it). As llama.cpp's own
+          # CI used it in Oct-Nov 2026: DLE without oneDNN + oneDNN 2026.0.2.
+          - oneapi: '2026.1.4'
+            dle_url: https://registrationcenter-download.intel.com/akdlm/IRC_NAS/a51104eb-6f4a-4a0e-9dae-1b81b0c81ae1/intel-deep-learning-essentials-2026.1.4.16_offline.exe
+            dle_components: intel.oneapi.win.cpp-dpcpp-common:intel.oneapi.win.mkl.devel:intel.oneapi.win.tbb.devel
+            onednn_url: https://registrationcenter-download.intel.com/akdlm/IRC_NAS/34e28083-d04b-46a3-826c-8c1d00bf1e1c/intel-onednn-2026.0.2.47_offline.exe
+            level_zero: '1.33.1'
     env:
       CARGO_TARGET_DIR: D:/t
       GGML_PREFIX: D:/ggml-sycl
-      PACK_DIR: D:/pack/meetily-intel-graphics
+      PACK_DIR: D:/pack/meetily-intel-graphics-oneapi-${{ matrix.oneapi }}
+      ONEAPI_DLE_URL: ${{ matrix.dle_url }}
+      ONEAPI_DLE_COMPONENTS: ${{ matrix.dle_components }}
+      ONEAPI_ONEDNN_URL: ${{ matrix.onednn_url }}
+      ONEAPI_VERSION: ${{ matrix.oneapi }}
+      LEVEL_ZERO_SDK_URL: https://github.com/oneapi-src/level-zero/releases/download/v${{ matrix.level_zero }}/level-zero-win-sdk-${{ matrix.level_zero }}.zip
+      LEVEL_ZERO_VERSION: ${{ matrix.level_zero }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -65,6 +82,7 @@ jobs:
         shell: cmd
         run: |
           call .github\intel-pack\install-oneapi.bat %ONEAPI_DLE_URL% %ONEAPI_DLE_COMPONENTS% || exit /b 1
+          if not "%ONEAPI_ONEDNN_URL%"=="" call .github\intel-pack\install-oneapi.bat %ONEAPI_ONEDNN_URL% intel.oneapi.win.dnnl || exit /b 1
 
       - name: Save oneAPI to the cache
         # Saved right away, so a later failing step does not cost the next
@@ -89,7 +107,7 @@ jobs:
         # same release as the SDK; it finds the installed driver by itself.
         shell: pwsh
         run: |
-          git clone -q --depth 1 --branch v1.28.2 https://github.com/oneapi-src/level-zero.git D:/level-zero
+          git clone -q --depth 1 --branch "v$env:LEVEL_ZERO_VERSION" https://github.com/oneapi-src/level-zero.git D:/level-zero
           cmake -S D:/level-zero -B D:/level-zero/build -DCMAKE_BUILD_TYPE=Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build D:/level-zero/build --config Release --target ze_loader -j 4
@@ -161,6 +179,7 @@ jobs:
           Copy-Item "$env:CARGO_TARGET_DIR/release/llama-helper.exe" $env:PACK_DIR
           Copy-Item "$env:GGML_PREFIX/bin/*.dll" $env:PACK_DIR
           Copy-Item .github/intel-pack/README.md $env:PACK_DIR
+          "oneAPI $env:ONEAPI_VERSION, Level Zero $env:LEVEL_ZERO_VERSION, llama.cpp $env:LLAMA_CPP_COMMIT, meetily $env:GITHUB_SHA" | Out-File "$env:PACK_DIR/BUILD-INFO.txt" -Encoding utf8
           & .github/intel-pack/collect-runtime.ps1 -OneApiRoot $env:ONEAPI_ROOT -PackDir $env:PACK_DIR -LevelZeroSdk $env:LEVEL_ZERO_V1_SDK_PATH
           $files = Get-ChildItem $env:PACK_DIR -File
           $total = ($files | Measure-Object Length -Sum).Sum
@@ -217,7 +236,7 @@ jobs:
       - name: Upload the pack
         uses: actions/upload-artifact@v4
         with:
-          name: meetily-intel-graphics-pack
+          name: meetily-intel-graphics-pack-oneapi-${{ matrix.oneapi }}
           path: ${{ env.PACK_DIR }}
           compression-level: 9
           retention-days: 30
