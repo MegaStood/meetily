@@ -136,7 +136,7 @@ jobs:
           rem Vulkan and processor paths, so the text should match them.
           rem LLAMAFILE ON as in the crate's own build (standalone ggml
           rem defaults it OFF): processor fallback text then matches too.
-          rem LEVEL_ZERO OFF: ggml-sycl then does not link ze_loader.dll, and
+          rem LEVEL_ZERO_API OFF: ggml-sycl then does not link ze_loader.dll, and
           rem the SYCL runtime loads the one the Intel driver installs in
           rem System32. A bundled ze_loader 1.28.2 failed with driver
           rem 32.0.101.8132 on the 275HX (SYCL found no device), while the
@@ -147,7 +147,7 @@ jobs:
             -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=OFF ^
             -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=ON ^
             -DGGML_SYCL=ON -DGGML_SYCL_TARGET=INTEL -DGGML_SYCL_F16=OFF ^
-            -DGGML_SYCL_SUPPORT_LEVEL_ZERO=OFF ^
+            -DGGML_SYCL_SUPPORT_LEVEL_ZERO_API=OFF ^
             -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF ^
             -DCMAKE_INSTALL_PREFIX=%GGML_PREFIX% || exit /b 1
           cmake --build D:/ggml-build -j %NUMBER_OF_PROCESSORS% || exit /b 1
