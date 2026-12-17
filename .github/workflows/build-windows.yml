@@ -67,6 +67,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Allow long paths in git checkouts
+        # Cargo checks out llama-cpp-rs from git with llama.cpp as a
+        # submodule; its web UI has paths over 260 characters (run 50120202623).
+        shell: bash
+        run: git config --global core.longpaths true
+
       - name: Get version from tauri.conf.json
         id: get-version
         shell: bash

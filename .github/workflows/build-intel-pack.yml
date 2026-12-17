@@ -73,6 +73,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Allow long paths in git checkouts
+        # Cargo checks out llama-cpp-rs from git with llama.cpp as a
+        # submodule; its web UI has paths over 260 characters (run 50120202623).
+        shell: bash
+        run: git config --global core.longpaths true
+
       - name: Restore oneAPI from the cache
         id: cache-oneapi
         uses: actions/cache/restore@v4
