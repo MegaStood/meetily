@@ -13,10 +13,7 @@
 #>
 param(
   [Parameter(Mandatory = $true)][string]$OneApiRoot,
-  [Parameter(Mandatory = $true)][string]$PackDir,
-  # Folder of the Level Zero SDK; its ze_loader.dll is shipped like
-  # llama.cpp's release does, when oneAPI has none.
-  [string]$LevelZeroSdk = ''
+  [Parameter(Mandatory = $true)][string]$PackDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,15 +48,10 @@ foreach ($folder in $wanted.Keys) {
   }
 }
 
-$zeLoader = @($OneApiRoot, $LevelZeroSdk) | Where-Object { $_ -and (Test-Path $_) } |
-  ForEach-Object { Get-ChildItem -Path $_ -Recurse -Filter 'ze_loader.dll' -File -ErrorAction SilentlyContinue } |
-  Select-Object -First 1
-if ($zeLoader) {
-  Copy-Item $zeLoader.FullName -Destination $PackDir -Force
-  Write-Host "  ze_loader.dll from $($zeLoader.DirectoryName)"
-} else {
-  Write-Host "  ze_loader.dll not found; the Intel graphics driver brings its own"
-}
+# No ze_loader.dll: the Intel graphics driver installs the Level Zero loader
+# that matches it in System32, and a bundled one (1.28.2) broke SYCL with
+# driver 32.0.101.8132. The SYCL runtime loads it by name at run time.
+if (Test-Path (Join-Path $PackDir 'ze_loader.dll')) { Remove-Item (Join-Path $PackDir 'ze_loader.dll') }
 
 if ($missing.Count -gt 0) {
   # Not fatal by itself: check-dlls.ps1 decides whether a missing file matters.
