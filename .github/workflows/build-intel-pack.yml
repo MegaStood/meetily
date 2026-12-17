@@ -155,6 +155,25 @@ jobs:
           cmake --install D:/ggml-build || exit /b 1
           dir "%GGML_PREFIX%\bin" "%GGML_PREFIX%\lib"
 
+      - name: Build llama-mtmd-cli on the same ggml (diagnosis)
+        # llama.cpp's own command-line tool, built from the same commit against
+        # this ggml with the same compilers as upstream's release. On the
+        # 275HX upstream's December build worked while our helper crashed in
+        # its first SYCL matrix multiply; running this tool there tells
+        # whether the crash comes from our ggml build or from the helper.
+        shell: cmd
+        run: |
+          call "%ONEAPI_ROOT%\setvars.bat" intel64 --force
+          set CMAKE_PREFIX_PATH=%GGML_PREFIX%
+          cmake -G Ninja -S D:/llama.cpp -B D:/mtmd-build ^
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=icx ^
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON ^
+            -DLLAMA_USE_SYSTEM_GGML=ON -DLLAMA_OPENSSL=OFF ^
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF ^
+            -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF || exit /b 1
+          cmake --build D:/mtmd-build --target llama-mtmd-cli -j %NUMBER_OF_PROCESSORS% || exit /b 1
+          dir D:\mtmd-build\bin
+
       - name: Install Rust 1.99.1
         # Same pin as build-windows.yml.
         uses: dtolnay/rust-toolchain@1.99.1
@@ -176,6 +195,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path $env:PACK_DIR | Out-Null
           Copy-Item "$env:CARGO_TARGET_DIR/release/llama-helper.exe" $env:PACK_DIR
           Copy-Item "$env:GGML_PREFIX/bin/*.dll" $env:PACK_DIR
+          # Diagnosis tool (see its build step): llama-mtmd-cli.exe + llama.dll,
+          # mtmd.dll, llama-common.dll. Not used by the app.
+          Copy-Item D:/mtmd-build/bin/llama-mtmd-cli.exe, D:/mtmd-build/bin/*.dll $env:PACK_DIR
           Copy-Item .github/intel-pack/README.md $env:PACK_DIR
           "oneAPI $env:ONEAPI_VERSION, Level Zero $env:LEVEL_ZERO_VERSION, llama.cpp $env:LLAMA_CPP_COMMIT, meetily $env:GITHUB_SHA" | Out-File "$env:PACK_DIR/BUILD-INFO.txt" -Encoding utf8
           & .github/intel-pack/collect-runtime.ps1 -OneApiRoot $env:ONEAPI_ROOT -PackDir $env:PACK_DIR
