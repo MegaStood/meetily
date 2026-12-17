@@ -1,0 +1,23 @@
+diff --git a/ggml/src/ggml-sycl/ggml-sycl.cpp b/ggml/src/ggml-sycl/ggml-sycl.cpp
+index 6fd21909a..268952b71 100644
+--- a/ggml/src/ggml-sycl/ggml-sycl.cpp
++++ b/ggml/src/ggml-sycl/ggml-sycl.cpp
+@@ -642,6 +642,18 @@ static void ggml_check_sycl() try {
+         fprintf(stderr, "%s: GGML_SYCL_SUPPORT_XMX: no\n", __func__);
+ #endif
+ */
++        // Meetily: without any SYCL device (no Intel graphics, or a driver
++        // without Level Zero) dev_mgr's constructor throws, and the catch
++        // below exits the program. Report no devices instead, so the program
++        // carries on with the processor.
++        try {
++            (void) dpct::dev_mgr::instance().device_count();
++        } catch (const std::exception & e) {
++            GGML_LOG_WARN("%s: no SYCL device: %s\n", GGML_SYCL_NAME, e.what());
++            initialized = true;
++            g_sycl_loaded = false;
++            return;
++        }
+ #ifdef GGML_SYCL_GRAPH
+         if (g_ggml_sycl_enable_graph) {
+             for (unsigned int i = 0; i < dpct::dev_mgr::instance().device_count(); ++i) {
