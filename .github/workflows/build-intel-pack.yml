@@ -6,9 +6,11 @@ name: "Build Intel graphics pack (SYCL speech helper)"
 # installers keep the Vulkan helper; this pack sits beside them and is picked
 # with MEETILY_LLAMA_HELPER for now (see .github/intel-pack/README.md).
 #
-# The crate llama-cpp-sys-2 =0.1.147 ships llama.cpp without the SYCL
-# sources, so ggml is built here from the same llama.cpp commit and the
-# helper links to it (llama-helper feature "sycl" = "system-ggml").
+# ggml is built here with Intel's compiler from the same llama.cpp commit as
+# the helper's llama-cpp-sys-2 (git e01797f), as shared libraries, and the
+# helper links to it (llama-helper feature "sycl" = "system-ggml"). The June
+# llama.cpp of crate 0.1.147 crashed in its first SYCL matrix multiply on the
+# 275HX, while upstream's December build worked (PC test 2026-12-17).
 
 on:
   push:
@@ -24,8 +26,9 @@ concurrency:
 env:
   RUST_BACKTRACE: 1
   CARGO_TERM_COLOR: always
-  # The llama.cpp commit inside llama-cpp-sys-2 0.1.147 (its submodule).
-  LLAMA_CPP_COMMIT: 9e3b928fd8c9d14dbf15a8768b9fdd7e5c721d66
+  # The llama.cpp commit inside llama-cpp-sys-2 at llama-cpp-rs e01797f
+  # (its submodule; llama.cpp b12977, 2026-12-04). Change both together.
+  LLAMA_CPP_COMMIT: 1579b02545274244eb159d204218d8dfab37baf0
   ONEAPI_ROOT: C:/Program Files (x86)/Intel/oneAPI
   QWEN_ASR_BASE: https://huggingface.co/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/3b2c29585c2180452ccb14d3b6b58127f352400d
 
@@ -108,9 +111,9 @@ jobs:
           git remote add origin https://github.com/ggml-org/llama.cpp
           git fetch -q --depth 1 origin "$LLAMA_CPP_COMMIT"
           git checkout -q FETCH_HEAD
-          # Without any Intel graphics ggml-sycl threw out of its start-up and
-          # the helper aborted (run 49836188529); report no devices instead.
-          git apply --verbose "$GITHUB_WORKSPACE/.github/intel-pack/ggml-sycl-no-device.patch"
+          # No patch needed: since llama.cpp 6cc504a2 ggml-sycl reports no
+          # devices instead of aborting when there is no Intel graphics (the
+          # runner), which our own patch did for the June commit.
           # ggml's standalone build wants a pkg-config template that only the
           # ggml repository has; the helper does not use pkg-config.
           printf 'prefix=@CMAKE_INSTALL_PREFIX@\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: ggml\nDescription: ggml\nVersion: 0.0.0\nLibs: -L${libdir} -lggml\nCflags: -I${includedir}\n' > ggml/ggml.pc.in

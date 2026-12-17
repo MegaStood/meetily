@@ -64,3 +64,7 @@ opt-level = 3
 # 2.0.0-rc.15 together with the app; speakrs also gains a DirectML backend.
 [patch.crates-io]
 speakrs = { path = "vendor/speakrs" }
+
+# llama-cpp-2 with the audio encoder's device exposed (vendor/llama-cpp-2/README-MEETILY.md).
+[patch."https://github.com/utilityai/llama-cpp-rs"]
+llama-cpp-2 = { path = "vendor/llama-cpp-2" }

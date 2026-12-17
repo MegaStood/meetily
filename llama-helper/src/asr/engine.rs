@@ -89,6 +89,7 @@ impl AsrEngine {
             media_marker: CString::new(mtmd_default_marker())?,
             image_min_tokens: -1,
             image_max_tokens: -1,
+            device: placement.encoder_device,
         };
         let mmproj = path_str(&wanted.mmproj)?;
         let mtmd = MtmdContext::init_from_file(mmproj, &model, &params).with_context(|| {
@@ -114,7 +115,7 @@ impl AsrEngine {
 
     /// Transcribes one piece of 16 kHz mono audio.
     pub fn transcribe(
-        &self,
+        &mut self,
         backend: &LlamaBackend,
         samples: &[f32],
         options: &PromptOptions,
@@ -153,7 +154,7 @@ impl AsrEngine {
         }
 
         let mut n_past = chunks
-            .eval_chunks(&self.mtmd, &ctx, 0, 0, BATCH_SIZE as i32, true)
+            .eval_chunks(&mut self.mtmd, &mut ctx, 0, 0, BATCH_SIZE as i32, true)
             .context("the model could not read the audio")?;
 
         let mut sampler = LlamaSampler::greedy();
@@ -165,7 +166,7 @@ impl AsrEngine {
         while tokens.len() < limit && (n_past as u32) < n_ctx {
             let token = sampler.sample(&ctx, -1);
             sampler.accept(token);
-            if self.model.is_eog_token(token) {
+            if self.model.vocab().is_eog(token) {
                 hit_token_limit = false;
                 break;
             }
@@ -205,9 +206,10 @@ impl AsrEngine {
     /// The text of generated tokens. Markers such as `<asr_text>` are kept,
     /// because the answer is split at them.
     fn text_of(&self, tokens: &[LlamaToken]) -> Result<String> {
+        let vocab = self.model.vocab();
         let mut bytes = Vec::new();
         for token in tokens {
-            bytes.extend(self.model.token_to_piece_bytes(*token, 128, true, None)?);
+            vocab.token_to_piece_into(*token, &mut bytes, true, None);
         }
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }

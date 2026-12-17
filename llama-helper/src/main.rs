@@ -9,13 +9,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use encoding_rs;
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
-use llama_cpp_2::model::{AddBos, LlamaModel};
+use llama_cpp_2::model::LlamaModel;
 use serde::{Deserialize, Serialize};
 
 use asr::engine::{AsrEngine, AsrModel, Transcript};
@@ -473,7 +473,7 @@ impl ModelState {
             .map_err(TranscribeStage::Audio.failed())?;
         let engine = self
             .asr
-            .as_ref()
+            .as_mut()
             .context("speech model not loaded")
             .map_err(TranscribeStage::Load.failed())?;
         let transcript = engine
@@ -558,9 +558,12 @@ impl ModelState {
             .new_context(&self.backend, ctx_params)
             .context("unable to create the llama_context")?;
 
-        let tokens_list = model
-            .str_to_token(&prompt, AddBos::Always)
-            .with_context(|| "failed to tokenize prompt")?;
+        // Adds the beginning-of-text token and reads special tokens in the
+        // prompt, as the older `str_to_token(.., AddBos::Always)` did.
+        let tokens_list = model.vocab().tokenize(prompt.as_bytes(), true, true);
+        if tokens_list.is_empty() {
+            bail!("failed to tokenize prompt: no tokens");
+        }
 
         eprintln!("📝 Tokenized prompt: {} tokens", tokens_list.len());
 
@@ -596,6 +599,7 @@ impl ModelState {
             if sampling.uses_penalties() {
                 LlamaSampler::chain_simple([
                     LlamaSampler::penalties(
+                        model.n_vocab(),
                         sampling.penalty_last_n,
                         sampling.repeat_penalty,
                         sampling.frequency_penalty,
@@ -609,6 +613,7 @@ impl ModelState {
         } else if sampling.uses_penalties() {
             LlamaSampler::chain_simple([
                 LlamaSampler::penalties(
+                    model.n_vocab(),
                     sampling.penalty_last_n,
                     sampling.repeat_penalty,
                     sampling.frequency_penalty,
@@ -639,7 +644,7 @@ impl ModelState {
             let token = sampler.as_mut().sample(&ctx, batch.n_tokens() - 1);
             sampler.as_mut().accept(token);
 
-            if model.is_eog_token(token) {
+            if model.vocab().is_eog(token) {
                 eprintln!(
                     "✓ End-of-generation token reached (generated {} chars)",
                     output.len()
@@ -647,18 +652,7 @@ impl ModelState {
                 break;
             }
 
-            let output_bytes = match model.token_to_piece_bytes(token, 32, true, None) {
-                Err(llama_cpp_2::TokenToStringError::InsufficientBufferSpace(size)) => {
-                    let required_size: usize = size
-                        .checked_neg()
-                        .context("Invalid token piece buffer size")?
-                        .try_into()
-                        .context("Invalid token piece buffer size")?;
-                    model.token_to_piece_bytes(token, required_size, true, None)
-                }
-                result => result,
-            }
-            .context("Failed to convert token to bytes")?;
+            let output_bytes = model.vocab().token_to_piece(token, true, None);
 
             let mut token_text = String::with_capacity(32);
             let _ = decoder.decode_to_string(&output_bytes, &mut token_text, false);

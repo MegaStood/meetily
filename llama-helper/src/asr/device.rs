@@ -4,18 +4,11 @@
 //! app. This module turns llama.cpp's device list into that crate's terms and
 //! its answer into the settings llama.cpp and the audio encoder take.
 
-use super::c_env;
 use asr_device::{choose_with, describe_list, AutoRule, Choice, GpuDevice, GpuKind, Preference};
 use llama_cpp_2::{list_llama_ggml_backend_devices, LlamaBackendDevice, LlamaBackendDeviceType};
 
 /// Asks llama.cpp to put every layer on the chosen chip.
 pub const ALL_GPU_LAYERS: u32 = 999;
-
-/// Environment variable read by llama.cpp's audio encoder (`clip.cpp`) to
-/// pick its device by ggml name. Without it the encoder takes the first
-/// separate card, or the first integrated chip, which may not be the chip
-/// the text model is on.
-const ENCODER_DEVICE_ENV: &str = "MTMD_BACKEND_DEVICE";
 
 /// The settings that follow from a [`Choice`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,8 +18,11 @@ pub struct Placement {
     pub gpu_layers: u32,
     /// ggml device indices the text model may use (empty = none).
     pub devices: Vec<usize>,
-    /// ggml name of the chip for the audio encoder (`None` = processor).
-    pub encoder_device: Option<String>,
+    /// ggml device index of the chip for the audio encoder (`None` =
+    /// processor). Given to the encoder explicitly: left to itself it takes
+    /// the first separate card, or the first integrated chip, which may not
+    /// be the chip the text model is on.
+    pub encoder_device: Option<usize>,
 }
 
 impl Placement {
@@ -73,7 +69,7 @@ pub fn placement(chips: &[GpuDevice], app_allows_gpu: bool, preference: &Prefere
         Some(device) => Placement {
             gpu_layers: ALL_GPU_LAYERS,
             devices: vec![device.index],
-            encoder_device: Some(device.name.clone()),
+            encoder_device: Some(device.index),
             choice,
         },
         None => Placement {
@@ -85,8 +81,7 @@ pub fn placement(chips: &[GpuDevice], app_allows_gpu: bool, preference: &Prefere
     }
 }
 
-/// Decides for this process and logs the decision. Also points the audio
-/// encoder at the same chip as the text model.
+/// Decides for this process and logs the decision.
 pub fn place_for_this_process(app_allows_gpu: bool) -> Placement {
     let chips = graphics_chips(&list_llama_ggml_backend_devices());
     let placement = placement(&chips, app_allows_gpu, &Preference::from_env());
@@ -95,11 +90,6 @@ pub fn place_for_this_process(app_allows_gpu: bool) -> Placement {
         eprintln!("🎮 Speech model runs on: {}", placement.choice);
     } else {
         eprintln!("🎮 Speech model runs on: processor [the app asked for it]");
-    }
-    // The helper is single-threaded when it loads a model, so nothing reads
-    // the environment at the same time. A ggml device name holds no NUL.
-    if let Err(error) = c_env::set(ENCODER_DEVICE_ENV, placement.encoder_device.as_deref()) {
-        eprintln!("⚠️ Could not point the audio encoder at the chosen chip: {error}");
     }
     placement
 }
@@ -169,7 +159,7 @@ mod tests {
         let placed = placement(&chips, true, &Preference::Auto);
         assert_eq!(placed.gpu_layers, ALL_GPU_LAYERS);
         assert_eq!(placed.devices, vec![1]);
-        assert_eq!(placed.encoder_device.as_deref(), Some("Vulkan1"));
+        assert_eq!(placed.encoder_device, Some(1));
         assert!(placed.on_gpu());
     }
 
@@ -178,7 +168,7 @@ mod tests {
         let chips = graphics_chips(&laptop());
         let placed = placement(&chips, true, &Preference::parse(Some("intel")));
         assert_eq!(placed.devices, vec![0]);
-        assert_eq!(placed.encoder_device.as_deref(), Some("Vulkan0"));
+        assert_eq!(placed.encoder_device, Some(0));
     }
 
     /// The Intel graphics (SYCL) build: ggml's SYCL backend reports every
@@ -205,7 +195,7 @@ mod tests {
         let chips = graphics_chips(&sycl_list);
         let placed = placement(&chips, true, &Preference::Auto);
         assert_eq!(placed.devices, vec![0]);
-        assert_eq!(placed.encoder_device.as_deref(), Some("SYCL0"));
+        assert_eq!(placed.encoder_device, Some(0));
         let forced_cpu = placement(&chips, true, &Preference::parse(Some("cpu")));
         assert!(!forced_cpu.on_gpu());
     }
@@ -271,6 +261,6 @@ mod tests {
 
         let asked = placement(&chips, true, &Preference::parse(Some("intel")));
         assert_eq!(asked.devices, vec![0]);
-        assert_eq!(asked.encoder_device.as_deref(), Some("Vulkan0"));
+        assert_eq!(asked.encoder_device, Some(0));
     }
 }

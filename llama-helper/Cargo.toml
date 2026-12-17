@@ -7,14 +7,17 @@ edition = "2021"
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-# 0.1.147 is the first release whose bundled llama.cpp runs Qwen3-ASR correctly
-# (see probes/qwen-asr on the branch feature/qwen-asr-probe). `mtmd` is the
-# multimodal API that feeds audio to the model.
-llama-cpp-2 = { version = "=0.1.147", features = ["mtmd"] }
+# llama-cpp-rs from git (crate 0.1.162, not yet on crates.io): its llama.cpp
+# is b12977 (2026-12-04). The June llama.cpp of 0.1.147 crashed on Intel
+# graphics through SYCL, where upstream's December build works. Qwen3-ASR
+# needs 0.1.147 or newer. `mtmd` is the multimodal API that feeds audio to the
+# model. llama-cpp-2 itself is the patched copy in vendor/llama-cpp-2 (root
+# Cargo.toml [patch]), which lets the helper pick the audio encoder's chip.
+llama-cpp-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "e01797f", features = ["mtmd"] }
 # The same build of llama.cpp as above, named directly for the one call that
 # llama-cpp-2 does not wrap: `mtmd_log_set` (see src/asr/log.rs). No features
 # of its own, so that nothing else is compiled.
-llama-cpp-sys-2 = { version = "=0.1.147", default-features = false }
+llama-cpp-sys-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "e01797f", default-features = false }
 encoding_rs = "0.8"
 # The rule for choosing the graphics chip, shared with Whisper in the app.
 asr-device = { path = "../asr-device" }
@@ -25,8 +28,8 @@ metal = ["llama-cpp-2/metal"]
 cuda = ["llama-cpp-2/cuda"]
 vulkan = ["llama-cpp-2/vulkan"]
 # Link against a ggml built outside this crate (shared libraries found through
-# CMAKE_PREFIX_PATH). The crate's own llama.cpp copy has no SYCL sources, so
-# the Intel build compiles ggml with Intel's compiler first and links to it.
+# CMAKE_PREFIX_PATH). The Intel build compiles ggml (same llama.cpp commit as
+# the crate) with Intel's compiler first and links to it.
 system-ggml = ["llama-cpp-sys-2/system-ggml"]
 # The Intel graphics (oneAPI / SYCL) helper: an outside ggml built with
 # GGML_SYCL=ON, plus the runtime defaults in src/sycl_env.rs.

@@ -3,11 +3,13 @@
 //!
 //! On Windows the C runtime keeps its own copy of the environment, and
 //! `std::env::set_var` (`SetEnvironmentVariableW`) does not update it, so
-//! `getenv` there never saw the value. That is why, on Richard's PC, the audio
-//! encoder ignored `MTMD_BACKEND_DEVICE` and stayed on the Nvidia card while
-//! the text model ran on the Intel chip. `_putenv_s` updates the C runtime
+//! `getenv` there never saw the value (an older llama.cpp's audio encoder
+//! ignored a device chosen that way on Richard's PC). `_putenv_s` updates the C runtime
 //! and the process environment together. llama.cpp is built against the
 //! same dynamic C runtime (`/MD`) as Rust, so they share that copy.
+
+// Only the Intel graphics (SYCL) build sets variables today (src/sycl_env.rs).
+#![cfg_attr(not(feature = "sycl"), allow(dead_code))]
 
 use std::ffi::{CString, NulError};
 
