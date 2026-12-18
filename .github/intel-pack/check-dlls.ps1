@@ -25,6 +25,9 @@ function Get-Dependents([string]$path) {
   $inList = $false
   foreach ($line in $lines) {
     $text = $line.Trim()
+    # Delay-loaded DLLs (ze_loader.dll, from the Intel driver) load only when
+    # first used, so they are not needed at start-up.
+    if ($text -like 'Image has the following delay load dependencies*') { $inList = $false; continue }
     if ($text -like 'Image has the following*dependencies*') { $inList = $true; continue }
     if ($text -eq 'Summary') { $inList = $false; continue }
     if ($inList -and $text -match '^[^\s\\/:]+\.dll$') { $text }

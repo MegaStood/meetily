@@ -1,8 +1,24 @@
 diff --git a/ggml/src/ggml-sycl/ggml-sycl.cpp b/ggml/src/ggml-sycl/ggml-sycl.cpp
-index 6fd21909a..268952b71 100644
+index 6fd21909a..f9a9849ae 100644
 --- a/ggml/src/ggml-sycl/ggml-sycl.cpp
 +++ b/ggml/src/ggml-sycl/ggml-sycl.cpp
-@@ -642,6 +642,18 @@ static void ggml_check_sycl() try {
+@@ -421,6 +421,15 @@ static ze_result_t get_zes_init_res() {
+ 
+ static void initialize_sycl_begining() {
+ #ifdef GGML_SYCL_SUPPORT_LEVEL_ZERO_API
++#ifdef _WIN32
++    // Meetily: ze_loader.dll is delay-loaded and comes with the Intel graphics
++    // driver. Without it (no Intel driver) calling into it would crash, and
++    // SYCL finds no device anyway, so skip the Level Zero start-up.
++    if (LoadLibraryExA("ze_loader.dll", nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) == nullptr) {
++        GGML_LOG_WARN("%s: ze_loader.dll not found; no Level Zero\n", GGML_SYCL_NAME);
++        return;
++    }
++#endif
+     //must be called in initialization stage, before any other Level Zero API calls
+     GGML_SYCL_DEBUG("[SYCL] call %s\n", __func__);
+     get_zes_init_res();
+@@ -642,6 +651,18 @@ static void ggml_check_sycl() try {
          fprintf(stderr, "%s: GGML_SYCL_SUPPORT_XMX: no\n", __func__);
  #endif
  */
