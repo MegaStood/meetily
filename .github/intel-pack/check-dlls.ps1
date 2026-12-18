@@ -11,7 +11,10 @@
 #>
 param(
   [Parameter(Mandatory = $true)][string]$PackDir,
-  [string[]]$Start = @('llama-helper.exe')
+  [string[]]$Start = @('llama-helper.exe'),
+  # DLLs the Intel graphics driver installs in System32 (ze_loader.dll);
+  # expected to be absent on a build machine without that driver.
+  [string[]]$FromDriver = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,8 +28,6 @@ function Get-Dependents([string]$path) {
   $inList = $false
   foreach ($line in $lines) {
     $text = $line.Trim()
-    # Delay-loaded DLLs (ze_loader.dll, from the Intel driver) load only when
-    # first used, so they are not needed at start-up.
     if ($text -like 'Image has the following delay load dependencies*') { $inList = $false; continue }
     if ($text -like 'Image has the following*dependencies*') { $inList = $true; continue }
     if ($text -eq 'Summary') { $inList = $false; continue }
@@ -52,6 +53,7 @@ while ($queue.Count -gt 0) {
   }
   # Windows' own DLLs and the API sets of the Universal C Runtime.
   if ($name -like 'api-ms-win-*' -or $name -like 'ext-ms-*' -or (Test-Path (Join-Path $system $name))) { continue }
+  if ($FromDriver -contains $name) { Write-Host "$name comes with the Intel graphics driver."; continue }
   $missing += $name
 }
 

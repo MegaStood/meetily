@@ -126,8 +126,7 @@ jobs:
           git checkout -q FETCH_HEAD
           # Without any Intel graphics (the runner) ggml-sycl's start-up check
           # exits the program (run 50133951020; upstream 6cc504a2 covers only
-          # ggml_sycl_init); report no devices instead. The patch also skips
-          # the Level Zero start-up when the driver's ze_loader.dll is absent.
+          # ggml_sycl_init); report no devices instead.
           git apply --verbose "$GITHUB_WORKSPACE/.github/intel-pack/ggml-sycl-no-device.patch"
           # ggml's standalone build wants a pkg-config template that only the
           # ggml repository has; the helper does not use pkg-config.
@@ -149,9 +148,8 @@ jobs:
           rem helper crashed in its first matrix multiply on the 275HX while
           rem upstream's build worked, PC tests 2026-12-17). ze_loader.dll is
           rem NOT shipped: the Intel driver's own (System32) is used, as a
-          rem bundled 1.28.2 failed with driver 32.0.101.8132. It is
-          rem delay-loaded so the helper still starts without an Intel driver
-          rem (see ggml-sycl-no-device.patch).
+          rem bundled 1.28.2 failed with driver 32.0.101.8132. So the pack
+          rem needs the Intel graphics driver to start, as upstream's does.
           cmake -G Ninja -S D:/llama.cpp/ggml -B D:/ggml-build ^
             -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=icx ^
             -DCMAKE_BUILD_TYPE=Release ^
@@ -159,7 +157,6 @@ jobs:
             -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=ON ^
             -DGGML_SYCL=ON -DGGML_SYCL_TARGET=INTEL -DGGML_SYCL_F16=OFF ^
             -DGGML_SYCL_SUPPORT_LEVEL_ZERO_API=ON ^
-            "-DCMAKE_SHARED_LINKER_FLAGS=/DELAYLOAD:ze_loader.dll delayimp.lib" ^
             -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF ^
             -DCMAKE_INSTALL_PREFIX=%GGML_PREFIX% || exit /b 1
           cmake --build D:/ggml-build -j %NUMBER_OF_PROCESSORS% || exit /b 1
@@ -219,12 +216,30 @@ jobs:
           $files | Sort-Object Length -Descending | ForEach-Object { "| $($_.Name) | $([math]::Round($_.Length / 1MB, 1)) MB |" } |
             Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
+      - name: Level Zero loader for this machine's checks only
+        # The pack uses the ze_loader.dll that the Intel graphics driver puts
+        # in System32. This machine has no Intel driver, so build one from
+        # the SDK's release and put it on PATH for the checks below. It is
+        # NOT copied into the pack.
+        shell: pwsh
+        run: |
+          git clone -q --depth 1 --branch "v$env:LEVEL_ZERO_VERSION" https://github.com/oneapi-src/level-zero.git D:/level-zero
+          cmake -S D:/level-zero -B D:/level-zero/build -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build D:/level-zero/build --config Release --target ze_loader -j 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = Get-ChildItem D:/level-zero/build -Recurse -Filter ze_loader.dll | Select-Object -First 1
+          if (-not $dll) { Write-Error "ze_loader.dll was not built"; exit 1 }
+          New-Item -ItemType Directory -Force -Path D:/ci-ze | Out-Null
+          Copy-Item $dll.FullName D:/ci-ze/
+          "D:/ci-ze" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Set up the Visual Studio tools (dumpbin)
         uses: ilammy/msvc-dev-cmd@v1
 
       - name: Check that every start-up DLL is in the pack
         shell: pwsh
-        run: .github/intel-pack/check-dlls.ps1 -PackDir $env:PACK_DIR -Start llama-helper.exe
+        run: .github/intel-pack/check-dlls.ps1 -PackDir $env:PACK_DIR -Start llama-helper.exe -FromDriver ze_loader.dll
 
       - name: List SYCL devices (none expected on this machine)
         shell: pwsh
