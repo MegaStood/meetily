@@ -21,9 +21,10 @@ Made by `.github/workflows/build-intel-pack.yml` (commit `[intel-pack]`).
 3. Import or re-transcribe with the Qwen3-ASR model as usual. The log shows
    `Intel graphics (SYCL) build` and the chip it chose.
 
-The first run on a chip compiles the graphics kernels (this can take a few
-minutes); the result is kept (`SYCL_CACHE_PERSISTENT=1`, under
-`%AppData%\libsycl_cache`) so later runs start quickly.
+The first run on a chip compiles the graphics kernels (about 2.5 minutes on a
+Core Ultra 9 275HX); the graphics driver keeps the result, so later runs start
+quickly. Do not set `SYCL_CACHE_PERSISTENT=1`: with it the helper crashed on
+the 275HX.
 
 ## Switches for comparisons
 

@@ -16,9 +16,10 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     // through OpenCL, which ggml does not need: the helper already runs on the
     // processor by itself.
     ("ONEAPI_DEVICE_SELECTOR", "level_zero:gpu"),
-    // The kernels ship in a portable form and are compiled for the chip on
-    // first use; keep that result on disk so it happens once, not per start.
-    ("SYCL_CACHE_PERSISTENT", "1"),
+    // NOT SYCL_CACHE_PERSISTENT=1: with it the helper crashed in its first
+    // matrix multiply on a Core Ultra 9 275HX (ucrtbase access violation),
+    // and ran fine without it (PC tests 2026-12-18..20). The graphics
+    // driver's own cache still makes later starts fast.
     // Lets ggml ask the driver how much graphics memory is free.
     ("ZES_ENABLE_SYSMAN", "1"),
 ];
@@ -76,8 +77,13 @@ mod tests {
 
     #[test]
     fn an_empty_value_counts_as_unset() {
-        let env = HashMap::from([("SYCL_CACHE_PERSISTENT", "")]);
-        assert!(missing_defaults(lookup_in(&env)).contains(&("SYCL_CACHE_PERSISTENT", "1")));
+        let env = HashMap::from([("ZES_ENABLE_SYSMAN", "")]);
+        assert!(missing_defaults(lookup_in(&env)).contains(&("ZES_ENABLE_SYSMAN", "1")));
+    }
+
+    #[test]
+    fn the_persistent_kernel_cache_stays_off() {
+        assert!(!DEFAULTS.iter().any(|(name, _)| *name == "SYCL_CACHE_PERSISTENT"));
     }
 
     #[test]
