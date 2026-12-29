@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::Utc;
+use chrono::{DateTime, Local, TimeZone, Utc};
 use log::{debug, info, warn};
 use realfft::num_complex::{Complex32, ComplexFloat};
 use realfft::RealFftPlanner;
@@ -24,6 +24,22 @@ pub fn sanitize_filename(name: &str) -> String {
         .to_string()
 }
 
+/// Folder name for a meeting: its sanitized name plus the time `at`, as
+/// `Name_YYYY-MM-DD_HH-MM`. Callers pass local time, so the name shows the
+/// clock time the user saw (a 9:00 import in Hong Kong is `_09-00`, not the
+/// UTC `_01-00`).
+pub fn meeting_folder_name<Tz: TimeZone>(meeting_name: &str, at: &DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    format!("{}_{}", sanitize_filename(meeting_name), at.format("%Y-%m-%d_%H-%M"))
+}
+
+/// Local-time stamp used in saved file names (`YYYY-MM-DD_HH-MM-SS`).
+fn local_file_stamp() -> String {
+    Local::now().format("%Y-%m-%d_%H-%M-%S").to_string()
+}
+
 /// Create a meeting folder with timestamp and return the path
 /// Creates structure: base_path/MeetingName_YYYY-MM-DD_HH-MM/
 ///                    ├── .checkpoints/  (for incremental saves, optional)
@@ -37,10 +53,7 @@ pub fn create_meeting_folder(
     meeting_name: &str,
     create_checkpoints_dir: bool,
 ) -> Result<PathBuf> {
-    let timestamp = Utc::now().format("%Y-%m-%d_%H-%M").to_string();
-    let sanitized_name = sanitize_filename(meeting_name);
-    let folder_name = format!("{}_{}", sanitized_name, timestamp);
-    let meeting_folder = base_path.join(folder_name);
+    let meeting_folder = base_path.join(meeting_folder_name(meeting_name, &Local::now()));
 
     // Create main meeting folder
     std::fs::create_dir_all(&meeting_folder)?;
@@ -625,7 +638,7 @@ pub fn write_audio_to_file_with_meeting_name(
     skip_encoding: bool,
     meeting_name: Option<&str>,
 ) -> Result<String> {
-    let timestamp = Utc::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+    let timestamp = local_file_stamp();
     let sanitized_device_name = device.replace(['/', '\\'], "_");
 
     // Create meeting folder if meeting name is provided
@@ -667,7 +680,7 @@ pub fn write_transcript_to_file(
     output_path: &PathBuf,
     meeting_name: Option<&str>,
 ) -> Result<String> {
-    let timestamp = Utc::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+    let timestamp = local_file_stamp();
 
     // Create meeting folder if meeting name is provided (same logic as audio)
     let final_output_path = if let Some(name) = meeting_name {
@@ -702,7 +715,7 @@ pub fn write_transcript_json_to_file(
 ) -> Result<String> {
     use serde_json::json;
 
-    let timestamp = Utc::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+    let timestamp = local_file_stamp();
 
     // Create meeting folder if meeting name is provided
     let final_output_path = if let Some(name) = meeting_name {
@@ -736,4 +749,46 @@ pub fn write_transcript_json_to_file(
     std::fs::write(&file_path, json_string)?;
 
     Ok(file_path.to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::FixedOffset;
+
+    #[test]
+    fn meeting_folder_uses_the_given_local_clock_time() {
+        // 01:00 UTC is 09:00 in Hong Kong.
+        let hong_kong = FixedOffset::east_opt(8 * 3600).unwrap();
+        let at = Utc.with_ymd_and_hms(2026, 12, 11, 1, 0, 0).unwrap().with_timezone(&hong_kong);
+        assert_eq!(meeting_folder_name("週次会議", &at), "週次会議_2026-12-11_09-00");
+    }
+
+    #[test]
+    fn local_time_can_change_the_date() {
+        // 23:30 UTC on the 10th is already the 11th in Hong Kong.
+        let hong_kong = FixedOffset::east_opt(8 * 3600).unwrap();
+        let at = Utc.with_ymd_and_hms(2026, 12, 10, 23, 30, 0).unwrap().with_timezone(&hong_kong);
+        assert_eq!(meeting_folder_name("Memo", &at), "Memo_2026-12-11_07-30");
+    }
+
+    #[test]
+    fn meeting_folder_name_is_sanitized() {
+        let at = Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap();
+        assert_eq!(meeting_folder_name(" a/b:c ", &at), "a_b_c_2026-01-02_03-04");
+    }
+
+    #[test]
+    fn create_meeting_folder_names_it_in_local_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = Local::now();
+        let folder = create_meeting_folder(&dir.path().to_path_buf(), "Import", false).unwrap();
+        let after = Local::now();
+        let name = folder.file_name().unwrap().to_string_lossy().to_string();
+        assert!(folder.is_dir());
+        assert!(
+            name == meeting_folder_name("Import", &before) || name == meeting_folder_name("Import", &after),
+            "{name}"
+        );
+    }
 }
