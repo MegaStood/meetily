@@ -2,6 +2,7 @@
 
 import { Block } from '@/types';
 import { useRef, useState, useEffect } from 'react';
+import { isImeComposing } from '@/lib/ime';
 
 interface BlockProps {
   block: Block;
@@ -105,6 +106,9 @@ export const BlockComponent: React.FC<BlockProps> = ({
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // While an IME (Japanese, Chinese) composes a word, Enter, Backspace and
+    // the arrows work on that word; they must not split or merge blocks.
+    if (isImeComposing(e)) return;
     if (showCommands) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();

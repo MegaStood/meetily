@@ -10,6 +10,7 @@ import { ModelConfig } from '@/components/ModelSettingsModal';
 import { SettingTabs } from '../SettingTabs';
 import { TranscriptModelProps } from '@/components/TranscriptSettings';
 import Analytics from '@/lib/analytics';
+import { isCancelEscape, isSubmitEnter } from '@/lib/ime';
 import { invoke } from '@tauri-apps/api/core';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { toast } from 'sonner';
@@ -848,9 +849,11 @@ const Sidebar: React.FC = () => {
                   value={editingTitle}
                   onChange={(e) => setEditingTitle(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    // Enter/Escape inside an IME composition only confirm or
+                    // cancel the word being typed, not the dialog.
+                    if (isSubmitEnter(e)) {
                       handleEditConfirm();
-                    } else if (e.key === 'Escape') {
+                    } else if (isCancelEscape(e)) {
                       handleEditCancel();
                     }
                   }}

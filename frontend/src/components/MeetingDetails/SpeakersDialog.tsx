@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Loader2, Users } from 'lucide-react';
 import { toast } from 'sonner';
+import { isSubmitEnter } from '@/lib/ime';
 import {
   Dialog,
   DialogContent,
@@ -130,7 +131,7 @@ export function SpeakersDialog({
                     maxLength={SPEAKER_NAME_MAX_CHARS * 2}
                     onChange={(e) => setDrafts((d) => ({ ...d, [speaker.name]: e.target.value }))}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' && changed) void save(speaker.name);
+                      if (isSubmitEnter(e) && changed) void save(speaker.name);
                     }}
                     className="h-8"
                   />

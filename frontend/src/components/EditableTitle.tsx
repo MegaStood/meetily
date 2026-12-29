@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useEffect } from 'react';
+import { isSubmitEnter } from '@/lib/ime';
 
 interface EditableTitleProps {
   title: string;
@@ -21,12 +22,6 @@ export const EditableTitle: React.FC<EditableTitleProps> = ({
 }) => {
   const titleInputRef = useRef<HTMLTextAreaElement>(null);
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      onFinishEditing();
-    }
-  };
-
   // Auto-resize textarea height based on content
   useEffect(() => {
     if (titleInputRef.current && isEditing) {
@@ -43,8 +38,9 @@ export const EditableTitle: React.FC<EditableTitleProps> = ({
         onChange={(e) => onChange(e.target.value)}
         onBlur={onFinishEditing}
         onKeyDown={(e) => {
-          // Allow Enter for new line only with Shift key
-          if (e.key === 'Enter' && !e.shiftKey) {
+          // Allow Enter for new line only with Shift key. Enter that confirms
+          // a Japanese/Chinese IME word must not close the box.
+          if (isSubmitEnter(e, { allowShift: false })) {
             e.preventDefault();
             onFinishEditing();
           }
