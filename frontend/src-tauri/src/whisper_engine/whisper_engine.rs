@@ -294,8 +294,12 @@ impl WhisperEngine {
 
         match model_info.status {
             ModelStatus::Available => {
-                // FIX 5: Check if this model is already loaded
-                if let Some(current_model) = self.current_model.read().await.as_ref() {
+                // FIX 5: Check if this model is already loaded. Copy the name
+                // out so the read lock is released here: unload_model() takes
+                // the write lock on the same RwLock, and holding the read
+                // guard across it made a model switch wait on itself forever.
+                let loaded_model = self.current_model.read().await.clone();
+                if let Some(current_model) = loaded_model {
                     if current_model == model_name {
                         log::info!("Model {} is already loaded, skipping reload", model_name);
                         return Ok(());
@@ -1198,6 +1202,61 @@ mod tests {
             .iter()
             .find(|model| model.name == "tiny")
             .expect("tiny should be present in the Whisper model catalog")
+    }
+
+    /// Switching from a loaded model to another used to deadlock: the read
+    /// guard on `current_model` was still held when `unload_model` asked for
+    /// the write lock on it.
+    #[tokio::test]
+    async fn switching_models_unloads_the_old_one_without_hanging() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = WhisperEngine::new_with_models_dir(Some(dir.path().to_path_buf())).unwrap();
+        engine.available_models.write().await.insert(
+            "tiny".to_string(),
+            ModelInfo {
+                name: "tiny".to_string(),
+                // No file: loading fails fast once the old model is unloaded.
+                path: dir.path().join("ggml-tiny.bin"),
+                size_mb: 75,
+                accuracy: "Basic".to_string(),
+                speed: "Fast".to_string(),
+                status: ModelStatus::Available,
+                description: "test model".to_string(),
+            },
+        );
+        *engine.current_model.write().await = Some("base".to_string());
+
+        let result = timeout(Duration::from_secs(10), engine.load_model("tiny"))
+            .await
+            .expect("load_model hung while switching models");
+
+        assert!(result.is_err(), "the test model file does not exist");
+        assert_eq!(engine.get_current_model().await, None, "the old model was unloaded");
+    }
+
+    #[tokio::test]
+    async fn loading_the_model_already_loaded_is_a_no_op() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = WhisperEngine::new_with_models_dir(Some(dir.path().to_path_buf())).unwrap();
+        engine.available_models.write().await.insert(
+            "tiny".to_string(),
+            ModelInfo {
+                name: "tiny".to_string(),
+                path: dir.path().join("ggml-tiny.bin"),
+                size_mb: 75,
+                accuracy: "Basic".to_string(),
+                speed: "Fast".to_string(),
+                status: ModelStatus::Available,
+                description: "test model".to_string(),
+            },
+        );
+        *engine.current_model.write().await = Some("tiny".to_string());
+
+        let result = timeout(Duration::from_secs(10), engine.load_model("tiny"))
+            .await
+            .expect("load_model hung");
+        assert!(result.is_ok());
+        assert_eq!(engine.get_current_model().await.as_deref(), Some("tiny"));
     }
 
     #[tokio::test]
