@@ -5,6 +5,7 @@ import Image from 'next/image';
 import AnalyticsConsentSwitch from "./AnalyticsConsentSwitch";
 import { UpdateDialog } from "./UpdateDialog";
 import { updateService, UpdateInfo } from '@/services/updateService';
+import { APP_UPDATES_ENABLED } from '@/lib/app-updates';
 import { Button } from './ui/button';
 import { Loader2, CheckCircle2 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -65,32 +66,38 @@ export function About() {
                 <p className="text-medium text-gray-600 mt-1">
                     Real-time notes and summaries that never leave your machine.
                 </p>
-                <div className="mt-3">
-                    <Button
-                        onClick={handleCheckForUpdates}
-                        disabled={isChecking}
-                        variant="outline"
-                        size="sm"
-                        className="text-xs"
-                    >
-                        {isChecking ? (
-                            <>
-                                <Loader2 className="h-3 w-3 mr-2 animate-spin" />
-                                Checking...
-                            </>
-                        ) : (
-                            <>
-                                <CheckCircle2 className="h-3 w-3 mr-2" />
-                                Check for Updates
-                            </>
+                {APP_UPDATES_ENABLED ? (
+                    <div className="mt-3">
+                        <Button
+                            onClick={handleCheckForUpdates}
+                            disabled={isChecking}
+                            variant="outline"
+                            size="sm"
+                            className="text-xs"
+                        >
+                            {isChecking ? (
+                                <>
+                                    <Loader2 className="h-3 w-3 mr-2 animate-spin" />
+                                    Checking...
+                                </>
+                            ) : (
+                                <>
+                                    <CheckCircle2 className="h-3 w-3 mr-2" />
+                                    Check for Updates
+                                </>
+                            )}
+                        </Button>
+                        {updateInfo?.available && (
+                            <div className="mt-2 text-xs text-blue-600">
+                                Update available: v{updateInfo.version}
+                            </div>
                         )}
-                    </Button>
-                    {updateInfo?.available && (
-                        <div className="mt-2 text-xs text-blue-600">
-                            Update available: v{updateInfo.version}
-                        </div>
-                    )}
-                </div>
+                    </div>
+                ) : (
+                    <p className="mt-3 text-xs text-gray-500">
+                        This build does not check for updates. New versions come as installers from your own builds.
+                    </p>
+                )}
             </div>
 
             {/* Features Grid - Compact */}

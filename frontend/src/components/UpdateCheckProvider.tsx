@@ -5,6 +5,7 @@ import { useUpdateCheck } from '@/hooks/useUpdateCheck';
 import { UpdateInfo } from '@/services/updateService';
 import { UpdateDialog } from './UpdateDialog';
 import { setUpdateDialogCallback, showUpdateNotification } from './UpdateNotification';
+import { APP_UPDATES_ENABLED } from '@/lib/app-updates';
 
 interface UpdateCheckContextType {
   updateInfo: UpdateInfo | null;
@@ -23,7 +24,7 @@ export function UpdateCheckProvider({ children }: { children: React.ReactNode })
   }, []);
 
   const { updateInfo, isChecking, checkForUpdates } = useUpdateCheck({
-    checkOnMount: true,
+    checkOnMount: APP_UPDATES_ENABLED,
     showNotification: true,
     onUpdateAvailable: (info) => {
       // Show notification, dialog will be shown when user clicks notification
@@ -41,6 +42,7 @@ export function UpdateCheckProvider({ children }: { children: React.ReactNode })
 
   // Listen for tray menu events
   useEffect(() => {
+    if (!APP_UPDATES_ENABLED) return;
     const handleTrayCheck = () => {
       checkForUpdates(true); // Force check from tray
       setShowDialog(true);
