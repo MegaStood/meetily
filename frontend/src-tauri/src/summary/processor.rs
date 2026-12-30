@@ -72,6 +72,7 @@ pub fn require_visible_markdown(stage: &str, cleaned: &CleanedLlmMarkdown) -> Re
 }
 
 const MAX_CHUNK_ATTEMPTS: usize = 2;
+const ENGLISH_NOTES_INSTRUCTION: &str = "Write it in English.";
 const SUMMARIZER_SYSTEM_PROMPT: &str = "You are an expert meeting summarizer.";
 /// Longest piece of a finished report that a local model rewrites in one go.
 const TRANSFORM_PIECE_TOKENS: usize = 1_800;
@@ -324,9 +325,10 @@ pub(crate) async fn generate_meeting_summary(
             info!("Generating markdown report with template: {}", template_id);
             if is_local && estimate_tokens(text) > plan.single_pass {
                 let parts = split_text(text, plan.part);
+                let language = detected_transcript_language.and_then(language_name_from_code);
                 info!("Long transcript: summarizing it in {} parts", parts.len());
                 let records =
-                    PartSummary::merge(llm.summarize_parts(&parts, &mut reasoning_stripped).await?);
+                    PartSummary::merge(llm.summarize_parts(&parts, language, &mut reasoning_stripped).await?);
                 info!(
                     "Found {} decisions and {} tasks",
                     records.decisions.len(),
@@ -453,11 +455,12 @@ impl LlmCall<'_> {
     async fn summarize_parts(
         &self,
         parts: &[String],
+        transcript_language: Option<&str>,
         reasoning_stripped: &mut bool,
     ) -> Result<Vec<PartSummary>, String> {
         let mut summaries = Vec::with_capacity(parts.len());
         for (index, part) in parts.iter().enumerate() {
-            let prompt = part_prompt(ENGLISH_BASE_SUMMARY_INSTRUCTION, part);
+            let prompt = part_prompt(ENGLISH_NOTES_INSTRUCTION, transcript_language, part);
             let mut attempt = 1;
             let summary = loop {
                 let error = match self.ask(SUMMARIZER_SYSTEM_PROMPT, &prompt).await {
@@ -466,6 +469,11 @@ impl LlmCall<'_> {
                         match require_visible_markdown("Summary part", &cleaned) {
                             Ok(()) => match PartSummary::parse(&cleaned.markdown, part) {
                                 Some(summary) => break summary,
+                                // Better notes without a list than no summary.
+                                None if attempt >= MAX_CHUNK_ATTEMPTS => {
+                                    warn!("Summary part {}/{}: no lists found", index + 1, parts.len());
+                                    break PartSummary::from_notes(&cleaned.markdown);
+                                }
                                 None => "the answer did not have the expected sections".to_string(),
                             },
                             Err(error) => error,
@@ -598,10 +606,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chunk_summary_prompt_forces_english_base_output() {
-        let prompt = part_prompt(ENGLISH_BASE_SUMMARY_INSTRUCTION, "会議の内容");
+    fn part_prompt_asks_for_english_notes_and_original_records() {
+        let prompt = part_prompt(ENGLISH_NOTES_INSTRUCTION, Some("Japanese"), "会議の内容");
 
-        assert!(prompt.contains(ENGLISH_BASE_SUMMARY_INSTRUCTION));
+        assert!(prompt.contains(ENGLISH_NOTES_INSTRUCTION));
+        assert!(prompt.contains("DECISIONS and TASKS in Japanese"));
         assert!(prompt.contains("<transcript_chunk>"));
     }
 
@@ -631,7 +640,7 @@ mod tests {
 
     #[test]
     fn chunk_prompt_forbids_reasoning_output() {
-        let prompt = part_prompt(ENGLISH_BASE_SUMMARY_INSTRUCTION, "x");
+        let prompt = part_prompt(ENGLISH_NOTES_INSTRUCTION, None, "x");
         assert!(
             prompt.contains("without reasoning")
                 || prompt.contains("meta-commentary")

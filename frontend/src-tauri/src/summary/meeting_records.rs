@@ -22,20 +22,26 @@ const QUOTE_CHARS: usize = 120;
 static TIMESTAMP: Lazy<Regex> = Lazy::new(|| Regex::new(r"\[?(\d{1,4}:\d{2}(?::\d{2})?)\]?").unwrap());
 static QUOTE_MARK: Lazy<Regex> = Lazy::new(|| Regex::new(r"`?quote-(\d+)`?").unwrap());
 
-/// The question for one part of the transcript.
-pub fn part_prompt(language_rule: &str, part: &str) -> String {
+/// The question for one part of the transcript. `language` is the English
+/// name of the transcript's language, when it is known.
+///
+/// The records come before the notes and in the transcript's own language:
+/// written after or in English, names were romanized or replaced by the
+/// speaker's. The speaker has a field of its own for the same reason.
+pub fn part_prompt(notes_rule: &str, language: Option<&str>, part: &str) -> String {
+    let language = language.unwrap_or("the language of the transcript");
     format!(
-        "{language_rule}\n\nRead the following part of a meeting transcript and answer in exactly this form:\n\n\
-{NOTES}\nA concise but comprehensive summary of this part: topics, arguments, problems, and who said what.\n\n\
+        "Read the following part of a meeting transcript and answer in exactly this form:\n\n\
 {DECISIONS}\n[mm:ss] | the decision | the reason, or -\n\n\
-{TASKS}\n[mm:ss] | owner | the task | due date, or -\n\n\
+{TASKS}\n[mm:ss] | speaker of that line | person who has to do it | the task | due date, or -\n\n\
+{NOTES}\nA concise but comprehensive summary of this part: topics, arguments, problems, and who said what. {notes_rule}\n\n\
 Rules:\n\
 - One line for every decision and every task in this part. Do not merge or leave out any.\n\
-- A decision is something the meeting settled. A task is something a person was asked to do or agreed to do. Opinions, questions and suggestions are neither.\n\
+- A decision is a choice the meeting clearly settled, in words like \"it is decided\". A task is something a person was asked to do or promised to do. Opinions, questions, suggestions, wishes to wait and reports that nothing changed are neither. Many parts have no decision at all.\n\
 - [mm:ss] is the time at the start of the transcript line where it was said.\n\
-- The owner is the person who has to do the task, not the person who asks for it.\n\
-- Write DECISIONS and TASKS in the language of the transcript; only NOTES are in English.\n\
-- Copy names, codes, numbers and dates exactly as they are written in the transcript. Do not translate names, and do not add a year or month that was not said.\n\
+- When the speaker asks somebody by name, that name is the person who has to do it. When the speakers take on a task themselves, write \"self\".\n\
+- Write DECISIONS and TASKS in {language}, with names, codes, numbers and dates copied exactly as in the transcript. Do not add a year or month that was not said.\n\
+- Keep the three headings exactly as above, in English.\n\
 - If there is no decision or no task, write \"none\" under that heading.\n\
 - Output only the three sections, without reasoning or commentary.\n\n\
 <transcript_chunk>\n{part}\n</transcript_chunk>"
@@ -71,60 +77,70 @@ impl PartSummary {
     /// Reads an answer to [`part_prompt`]. `None` when the headings are
     /// missing, so that the caller can ask again.
     pub fn parse(answer: &str, transcript_part: &str) -> Option<Self> {
-        let mut section = None;
-        let mut seen = [false; 3];
-        let mut lines: [Vec<&str>; 3] = Default::default();
-        for line in answer.lines() {
-            if let Some(index) = heading_index(line) {
-                section = Some(index);
-                seen[index] = true;
-            } else if let Some(index) = section {
-                lines[index].push(line);
-            }
-        }
-        if seen != [true; 3] {
-            return None;
-        }
+        let lines = sections(answer)?;
         let spoken = lines_by_time(transcript_part);
         let quote = |time: &Option<String>| {
             time.as_ref().and_then(|t| spoken.get(t.as_str())).cloned()
         };
         // A time that is not in this part was made up.
         let known = |time: Option<String>| time.filter(|t| spoken.contains_key(t.as_str()));
-        let decisions = lines[1]
+        let decisions = lines.decisions
             .iter()
             .filter_map(|line| {
                 let (time, fields) = record_fields(line)?;
                 let time = known(time);
+                let quote_text = quote(&time);
+                // Some answers name the speaker first, as for the tasks.
+                let mut said = fields
+                    .iter()
+                    .flatten()
+                    .skip_while(|f| is_speaker(f, quote_text.as_deref()));
+                let text = said.next()?.clone();
                 Some(Decision {
-                    quote: quote(&time),
+                    quote: quote_text.clone(),
                     time,
-                    text: fields.first()?.clone()?,
-                    reason: fields.get(1).cloned().flatten(),
+                    text,
+                    reason: said.next().cloned(),
                 })
             })
             .collect();
-        let tasks = lines[2]
+        let tasks = lines.tasks
             .iter()
             .filter_map(|line| {
                 let (time, fields) = record_fields(line)?;
                 let time = known(time);
-                // A lone field is the task; its owner was left out.
-                let (owner, text, due) = match fields.as_slice() {
+                let quote = quote(&time);
+                let first = fields.first()?.as_deref();
+                let starts_with_speaker = fields.len() >= 4
+                    || fields.len() > 1 && first.is_none_or(|f| is_speaker(f, quote.as_deref()));
+                let (speaker, rest) = if starts_with_speaker {
+                    (first.map(str::to_string), &fields[1..])
+                } else {
+                    (None, &fields[..])
+                };
+                let (owner, text, due) = match rest {
+                    // A lone field is the task; its owner was left out.
                     [text] => (None, text.clone(), None),
-                    [owner, text, rest @ ..] => {
-                        (owner.clone(), text.clone(), rest.first().cloned().flatten())
+                    [owner, text, more @ ..] => {
+                        (owner.clone(), text.clone(), more.first().cloned().flatten())
                     }
                     [] => return None,
                 };
-                Some(Task { quote: quote(&time), time, owner, text: text?, due })
+                let speaker = speaker.or_else(|| speaker_of(quote.as_deref()?));
+                let owner = owner.filter(|o| !is_self(o)).or(speaker);
+                Some(Task { quote, time, owner, text: text?, due })
             })
             .collect();
         Some(Self {
-            notes: lines[0].join("\n").trim().to_string(),
+            notes: lines.notes.join("\n").trim().to_string(),
             decisions,
             tasks,
         })
+    }
+
+    /// An answer that does not have the expected form, kept as notes.
+    pub fn from_notes(answer: &str) -> Self {
+        Self { notes: answer.trim().to_string(), ..Self::default() }
     }
 
     pub fn merge(parts: Vec<Self>) -> Self {
@@ -158,17 +174,44 @@ impl PartSummary {
     }
 }
 
-fn heading_index(line: &str) -> Option<usize> {
-    let line = line.trim();
-    if !line.starts_with(['#', '*']) {
-        return None;
+struct Sections<'a> {
+    decisions: Vec<&'a str>,
+    tasks: Vec<&'a str>,
+    notes: Vec<&'a str>,
+}
+
+/// Finds the three sections. The model sometimes translates the headings, so
+/// their order counts, not their words.
+fn sections(answer: &str) -> Option<Sections<'_>> {
+    let mut found: Vec<Vec<&str>> = Vec::new();
+    for line in answer.lines() {
+        let is_heading = line.trim_start().starts_with("# ") || title_text(line).is_some();
+        if is_heading && found.len() < 3 {
+            found.push(Vec::new());
+        } else if let Some(section) = found.last_mut() {
+            section.push(line);
+        }
     }
-    match line.trim_matches(['#', '*', ':', ' ']).to_uppercase().as_str() {
-        "NOTES" => Some(0),
-        "DECISIONS" => Some(1),
-        "TASKS" => Some(2),
-        _ => None,
-    }
+    let [decisions, tasks, notes] = <[Vec<&str>; 3]>::try_from(found).ok()?;
+    Some(Sections { decisions, tasks, notes })
+}
+
+/// The speaker's name at the start of a transcript line (`Speaker 2: ...`).
+fn speaker_of(spoken: &str) -> Option<String> {
+    let (name, _) = spoken.split_once(": ")?;
+    (name.chars().count() <= 40).then(|| name.trim().to_string())
+}
+
+fn is_speaker(field: &str, spoken: Option<&str>) -> bool {
+    field.to_lowercase().starts_with("speaker")
+        || spoken.and_then(speaker_of).is_some_and(|name| name == field)
+}
+
+fn is_self(owner: &str) -> bool {
+    matches!(
+        owner.to_lowercase().as_str(),
+        "self" | "自己" | "本人" | "我" | "自分" | "私"
+    )
 }
 
 /// Splits `[mm:ss] | a | b` into its time and fields. Empty fields and `-`
@@ -491,9 +534,10 @@ mod tests {
 [03:20] Speaker 2: 嗯，明白。\n\
 [104:05] Speaker 1: 王伟，请你在12号之前把预算调整的文件XL-542交上来，麻烦了。";
 
-    const ANSWER: &str = "### NOTES\nThey discussed the warehouse.\n\n### DECISIONS\n\
+    const ANSWER: &str = "### DECISIONS\n\
 - [3:07] | Use plan GN-801 for the new warehouse | -\n\n### TASKS\n\
-| [104:05] | 王伟 | Hand in budget file XL-542 | the 12th |\n[99:99] | 李娜 | Call the supplier | -";
+| [104:05] | Speaker 1 | 王伟 | Hand in budget file XL-542 | the 12th |\n\
+[99:99] | - | 李娜 | Call the supplier | -\n\n### NOTES\nThey discussed the warehouse.";
 
     fn section(title: &str, format: &str, item_format: Option<&str>) -> TemplateSection {
         TemplateSection {
@@ -539,10 +583,37 @@ mod tests {
 
     #[test]
     fn none_means_no_records_and_missing_headings_mean_ask_again() {
-        let part = PartSummary::parse("### NOTES\nx\n### DECISIONS\nnone\n### TASKS\nNone.", "").unwrap();
+        let part = PartSummary::parse("### DECISIONS\nnone\n### TASKS\nNone.\n### NOTES\nx", "").unwrap();
         assert!(part.decisions.is_empty() && part.tasks.is_empty());
         assert_eq!(PartSummary::parse("Just a summary.", ""), None);
-        assert_eq!(PartSummary::parse("### NOTES\nx\n### DECISIONS\nnone", ""), None);
+        assert_eq!(PartSummary::parse("### DECISIONS\nnone\n### NOTES\nx", ""), None);
+    }
+
+    /// Forms the model really used, seen with Qwen 3.5 4B.
+    #[test]
+    fn the_owner_is_found_in_every_form_the_model_uses() {
+        let owner_and_text = |line: &str| {
+            let answer = format!("### 决策\nnone\n### 任务\n{line}\n### 笔记\nx");
+            let task = PartSummary::parse(&answer, PART).unwrap().tasks.remove(0);
+            (task.owner.unwrap(), task.text)
+        };
+        let named = ("王伟".to_string(), "交文件".to_string());
+        assert_eq!(owner_and_text("[104:05] | Speaker 1 | 王伟 | 交文件 | -"), named);
+        assert_eq!(owner_and_text("104:05 | Speaker 1 | 王伟 | 交文件 -").0, "王伟");
+        assert_eq!(owner_and_text("[104:05] | 王伟 | 交文件 | 12号之前"), named);
+        assert_eq!(owner_and_text("[104:05] | - | 王伟 | 交文件"), named);
+        let own = ("Speaker 2".to_string(), "发会议纪要".to_string());
+        assert_eq!(owner_and_text("[03:20] | Speaker 2 | - | 发会议纪要"), own);
+        assert_eq!(owner_and_text("[03:20] | Speaker 2 | self | 发会议纪要 | -"), own);
+        assert_eq!(owner_and_text("[03:20] | Speaker 2 | Speaker 2 | 发会议纪要 | -"), own);
+        assert_eq!(owner_and_text("[03:20] | self | 发会议纪要 | -"), own);
+    }
+
+    #[test]
+    fn a_decision_may_name_its_speaker_first() {
+        let answer = "### DECISIONS\n[03:07] | Speaker 1 | - | 采用GN-801\n### TASKS\nnone\n### NOTES\nx";
+        let part = PartSummary::parse(answer, PART).unwrap();
+        assert_eq!(part.decisions[0].text, "采用GN-801");
     }
 
     #[test]
