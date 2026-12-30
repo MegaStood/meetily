@@ -95,7 +95,9 @@ impl PartSummary {
                     .iter()
                     .flatten()
                     .skip_while(|f| is_speaker(f, quote_text.as_deref()));
-                let text = said.next()?.clone();
+                // Without a usable text, what was said at that time still
+                // tells the decision.
+                let text = said.next().or(quote_text.as_ref())?.clone();
                 Some(Decision {
                     quote: quote_text.clone(),
                     time,
@@ -229,15 +231,37 @@ fn record_fields(line: &str) -> Option<(Option<String>, Vec<Option<String>>)> {
         _ => (None, line),
     };
     let rest = rest.trim().trim_start_matches('|');
-    // Table rulers and repeated column titles carry no record.
-    if !rest.chars().any(char::is_alphanumeric) || rest.trim_start().starts_with("the decision |") {
+    // Table rulers carry no record.
+    if !rest.chars().any(char::is_alphanumeric) {
         return None;
     }
     let fields = rest
         .split('|')
-        .map(|f| Some(f.trim().to_string()).filter(|f| !f.is_empty() && !is_nothing(f)))
+        .map(without_label)
+        .filter(|f| !is_form_text(f))
+        .map(|f| Some(f.to_string()).filter(|f| !f.is_empty() && !is_nothing(f)))
         .collect();
     Some((time, fields))
+}
+
+/// Words of the form in [`part_prompt`] that the model copied instead of
+/// (or next to) its answer.
+fn is_form_text(field: &str) -> bool {
+    matches!(
+        field.to_lowercase().as_str(),
+        "the decision" | "the reason" | "speaker of that line" | "person who has to do it" | "the task" | "due date"
+    )
+}
+
+/// `DECISION: use plan A` and `Due date: the 6th` without their label.
+fn without_label(field: &str) -> &str {
+    let field = field.trim();
+    for label in ["decision:", "reason:", "task:", "due date:", "due:", "owner:"] {
+        if field.get(..label.len()).is_some_and(|start| start.eq_ignore_ascii_case(label)) {
+            return field[label.len()..].trim();
+        }
+    }
+    field
 }
 
 fn is_nothing(text: &str) -> bool {
@@ -614,6 +638,18 @@ mod tests {
         let answer = "### DECISIONS\n[03:07] | Speaker 1 | - | 采用GN-801\n### TASKS\nnone\n### NOTES\nx";
         let part = PartSummary::parse(answer, PART).unwrap();
         assert_eq!(part.decisions[0].text, "采用GN-801");
+    }
+
+    #[test]
+    fn copied_form_words_do_not_replace_the_decision() {
+        let answer = "### DECISIONS\n[03:07] | the decision | 采用GN-801\n[03:07] | the decision | -\n\
+[03:07] | DECISION: 采用GN-801 | -\n### TASKS\n[03:20] | Speaker 2 | 王伟 | the task | 交文件 | Due date: 6号\n### NOTES\nx";
+        let part = PartSummary::parse(answer, PART).unwrap();
+        assert_eq!(part.decisions[0].text, "采用GN-801");
+        assert!(part.decisions[1].text.contains("GN-801的方案"));
+        assert_eq!(part.decisions[2].text, "采用GN-801");
+        assert_eq!(part.tasks[0].text, "交文件");
+        assert_eq!(part.tasks[0].due.as_deref(), Some("6号"));
     }
 
     #[test]
