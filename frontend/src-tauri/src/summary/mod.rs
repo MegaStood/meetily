@@ -34,11 +34,13 @@ pub mod commands;
 pub(crate) mod language_detection;
 pub mod llm_client;
 pub(crate) mod metadata;
+pub(crate) mod meeting_records;
 pub mod processor;
 pub mod service;
 pub mod summary_engine;
 pub mod template_commands;
 pub mod templates;
+pub(crate) mod transcript_parts;
 
 // Re-export Tauri commands (with their generated __cmd__ variants)
 pub use commands::{
@@ -70,5 +72,5 @@ pub use template_commands::{
 
 // Re-export commonly used items
 pub use llm_client::LLMProvider;
-pub use processor::{chunk_text, extract_meeting_name_from_markdown, rough_token_count};
+pub use processor::extract_meeting_name_from_markdown;
 pub use service::SummaryService;

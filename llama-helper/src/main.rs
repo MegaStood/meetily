@@ -1,4 +1,5 @@
 mod asr;
+mod summary_placement;
 
 use std::io::{self, BufRead, Write};
 use std::num::NonZeroU32;
@@ -14,6 +15,7 @@ use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
+use llama_cpp_2::list_llama_ggml_backend_devices;
 use llama_cpp_2::model::{AddBos, LlamaModel};
 use serde::{Deserialize, Serialize};
 
@@ -507,15 +509,20 @@ impl ModelState {
 
         eprintln!("📥 Loading model: {}", model_path.display());
 
-        // Detect GPU layers
-        let gpu_layers = get_default_gpu_layers(&model_path, context_size);
+        // Free the old model before the new one takes its memory.
+        self.model = None;
+        self.model_path = None;
 
-        // Configure model parameters with GPU offload
-        let model_params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers);
-        let model_params = pin!(model_params);
-
-        let model = LlamaModel::load_from_file(&self.backend, model_path.clone(), &model_params)
-            .with_context(|| format!("unable to load model at {:?}", model_path))?;
+        let model = match self.load_on_separate_card(&model_path, context_size) {
+            Some(model) => model,
+            None => {
+                let gpu_layers = get_default_gpu_layers(&model_path, context_size);
+                let model_params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers);
+                let model_params = pin!(model_params);
+                LlamaModel::load_from_file(&self.backend, model_path.clone(), &model_params)
+                    .with_context(|| format!("unable to load model at {:?}", model_path))?
+            }
+        };
 
         self.model = Some(model);
         self.model_path = Some(model_path);
@@ -524,6 +531,33 @@ impl ModelState {
 
         eprintln!("✅ Model loaded successfully");
         Ok(())
+    }
+
+    /// Loads the summary model on the separate graphics card, with as many
+    /// layers as its free memory allows. `None` when there is no such card or
+    /// this fails; the caller then falls back to its cautious estimate.
+    fn load_on_separate_card(&self, model_path: &PathBuf, context_size: u32) -> Option<LlamaModel> {
+        let devices = list_llama_ggml_backend_devices();
+        let card = summary_placement::separate_card(&devices)?;
+        eprintln!(
+            "🎮 Summary model: {} ({}), {} MB free",
+            card.description,
+            card.name,
+            card.memory_free / (1024 * 1024)
+        );
+        let params = LlamaModelParams::default().with_devices(&[card.index]).ok()?;
+        let mut params = pin!(params);
+        let context = summary_context_params(context_size).ok()?;
+        if !summary_placement::fit_to_card(params.as_mut(), model_path, context) {
+            return None;
+        }
+        match LlamaModel::load_from_file(&self.backend, model_path, &params) {
+            Ok(model) => Some(model),
+            Err(error) => {
+                eprintln!("⚠️ Could not load the summary model on the card: {error}");
+                None
+            }
+        }
     }
 
     fn generate(
@@ -536,22 +570,7 @@ impl ModelState {
         let start_time = Instant::now();
         let model = self.model.as_ref().context("Model not loaded")?;
 
-        // Calculate thread count (conservative default: max(1, (Cores / 2) + 2))
-        // This ensures the UI thread is never starved
-        let threads: i32 = std::thread::available_parallelism()
-            .map(|n| {
-                let cores = n.get() as i32;
-                ((cores / 2) + 2).max(1)
-            })
-            .unwrap_or(2);
-
-        let ctx_params = LlamaContextParams::default()
-            .with_n_ctx(Some(
-                NonZeroU32::new(self.context_size).context("Invalid ctx size")?,
-            ))
-            .with_n_batch(self.context_size)
-            .with_n_threads(threads)
-            .with_n_threads_batch(threads);
+        let ctx_params = summary_context_params(self.context_size)?;
 
         let mut ctx = model
             .new_context(&self.backend, ctx_params)
@@ -562,6 +581,14 @@ impl ModelState {
             .with_context(|| "failed to tokenize prompt")?;
 
         eprintln!("📝 Tokenized prompt: {} tokens", tokens_list.len());
+
+        if tokens_list.len() >= self.context_size as usize {
+            anyhow::bail!(
+                "the text is too long for the model ({} tokens, room for {})",
+                tokens_list.len(),
+                self.context_size
+            );
+        }
 
         // Use context size for batch capacity to handle long prompts
         let batch_size = self.context_size as usize;
@@ -632,6 +659,11 @@ impl ModelState {
             // Check if we've generated enough tokens
             if (n_cur - n_prompt_tokens) >= max_tokens {
                 eprintln!("✓ Reached max_tokens limit");
+                break;
+            }
+
+            if n_cur >= self.context_size as i32 {
+                eprintln!("⚠️ Context is full, stopping");
                 break;
             }
 
@@ -713,6 +745,17 @@ impl ModelState {
         self.update_activity();
         Ok(output)
     }
+}
+
+/// The context settings of the summary model. Also used to measure how much
+/// memory it needs before it is loaded.
+fn summary_context_params(context_size: u32) -> Result<LlamaContextParams> {
+    let threads = ModelState::worker_threads();
+    Ok(LlamaContextParams::default()
+        .with_n_ctx(Some(NonZeroU32::new(context_size).context("Invalid ctx size")?))
+        .with_n_batch(context_size)
+        .with_n_threads(threads)
+        .with_n_threads_batch(threads))
 }
 
 // ============================================================================
