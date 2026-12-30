@@ -130,6 +130,8 @@ impl PartSummary {
                 };
                 let speaker = speaker.or_else(|| speaker_of(quote.as_deref()?));
                 let owner = owner.filter(|o| !is_self(o)).or(speaker);
+                let around = time.as_deref().map(|t| said_around(transcript_part, t));
+                let due = due.and_then(|d| spoken_due(&d, around.as_deref()));
                 Some(Task { quote, time, owner, text: text?, due })
             })
             .collect();
@@ -207,6 +209,31 @@ fn speaker_of(spoken: &str) -> Option<String> {
 fn is_speaker(field: &str, spoken: Option<&str>) -> bool {
     field.to_lowercase().starts_with("speaker")
         || spoken.and_then(speaker_of).is_some_and(|name| name == field)
+}
+
+/// The due date, unless it holds a number that was not said: the model
+/// sometimes makes up a month or year ("2024-04-04" for "the 4th").
+fn spoken_due(due: &str, spoken: Option<&str>) -> Option<String> {
+    let due = ["或 -", "或-", "or -", "または -"]
+        .iter()
+        .find_map(|rest| due.strip_suffix(rest))
+        .unwrap_or(due)
+        .trim_end_matches([',', '，', '、', ' ']);
+    if let Some(spoken) = spoken {
+        let said = numbers(spoken);
+        if numbers(due).iter().any(|n| !said.contains(n)) {
+            return None;
+        }
+    }
+    (!due.is_empty()).then(|| due.to_string())
+}
+
+/// The whole numbers in a text, without leading zeros.
+fn numbers(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_ascii_digit())
+        .filter(|n| !n.is_empty())
+        .map(|n| n.trim_start_matches('0'))
+        .collect()
 }
 
 fn is_self(owner: &str) -> bool {
@@ -291,6 +318,25 @@ fn lines_by_time(transcript: &str) -> HashMap<String, String> {
         entry.push_str(text);
     }
     spoken
+}
+
+/// What was said at `time` and shortly before and after it, because a due
+/// date is often agreed in the next line. Without times and speakers.
+fn said_around(transcript: &str, time: &str) -> String {
+    const LINES: usize = 3;
+    let said: Vec<(String, &str)> = transcript
+        .lines()
+        .filter_map(|line| {
+            let found = TIMESTAMP.captures(line).filter(|f| f.get(0).is_some_and(|m| m.start() == 0))?;
+            let rest = line[found.get(0)?.end()..].trim();
+            Some((normal_time(&found[1]), rest.split_once(": ").map_or(rest, |(_, text)| text)))
+        })
+        .collect();
+    let Some(at) = said.iter().position(|(t, _)| t == time) else {
+        return String::new();
+    };
+    let range = at.saturating_sub(LINES)..(at + LINES + 1).min(said.len());
+    said[range].iter().map(|(_, text)| *text).collect::<Vec<_>>().join(" ")
 }
 
 fn shortened(text: &str) -> String {
@@ -634,6 +680,25 @@ mod tests {
     }
 
     #[test]
+    fn made_up_due_dates_are_dropped() {
+        let said = Some("Speaker 4: 陈静，请你在4号之前把预算调整的文件DD-118交上来");
+        for made_up in ["2024-04-04 (inferred from \"4 号\" context)", "04-00", "02-04"] {
+            assert_eq!(spoken_due(made_up, said), None, "{made_up}");
+        }
+        assert_eq!(spoken_due("4 号，或 -", said).as_deref(), Some("4 号"));
+        assert_eq!(spoken_due("4 号", said).as_deref(), Some("4 号"));
+        assert_eq!(spoken_due("next week", said).as_deref(), Some("next week"));
+        assert_eq!(spoken_due("May 4", None).as_deref(), Some("May 4"));
+    }
+
+    #[test]
+    fn a_due_date_agreed_in_the_next_line_is_kept() {
+        let part = "[00:10] Speaker 1: 王伟，请交文件。\n[00:14] Speaker 2: 什么时候？\n[00:16] Speaker 1: 9号之前。";
+        assert_eq!(spoken_due("9号", Some(&said_around(part, "00:10"))).as_deref(), Some("9号"));
+        assert_eq!(spoken_due("02-09", Some(&said_around(part, "00:10"))), None);
+    }
+
+    #[test]
     fn a_decision_may_name_its_speaker_first() {
         let answer = "### DECISIONS\n[03:07] | Speaker 1 | - | 采用GN-801\n### TASKS\nnone\n### NOTES\nx";
         let part = PartSummary::parse(answer, PART).unwrap();
@@ -643,13 +708,13 @@ mod tests {
     #[test]
     fn copied_form_words_do_not_replace_the_decision() {
         let answer = "### DECISIONS\n[03:07] | the decision | 采用GN-801\n[03:07] | the decision | -\n\
-[03:07] | DECISION: 采用GN-801 | -\n### TASKS\n[03:20] | Speaker 2 | 王伟 | the task | 交文件 | Due date: 6号\n### NOTES\nx";
+[03:07] | DECISION: 采用GN-801 | -\n### TASKS\n[03:20] | Speaker 2 | 王伟 | the task | 交文件 | Due date: 12号\n### NOTES\nx";
         let part = PartSummary::parse(answer, PART).unwrap();
         assert_eq!(part.decisions[0].text, "采用GN-801");
         assert!(part.decisions[1].text.contains("GN-801的方案"));
         assert_eq!(part.decisions[2].text, "采用GN-801");
         assert_eq!(part.tasks[0].text, "交文件");
-        assert_eq!(part.tasks[0].due.as_deref(), Some("6号"));
+        assert_eq!(part.tasks[0].due.as_deref(), Some("12号"));
     }
 
     #[test]
