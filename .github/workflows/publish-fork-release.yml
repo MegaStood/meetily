@@ -1,0 +1,64 @@
+name: "Publish fork release"
+
+# Publishes installers that "Build and Test - Windows" already built and
+# smoke-tested; nothing is rebuilt. To release: edit
+# .github/fork-release/release.json (new tag, run id) and notes.md, then push
+# to main.
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/fork-release/release.json']
+
+concurrency:
+  group: publish-fork-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish tested installers
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read release.json
+        id: release
+        run: jq -r 'to_entries[] | "\(.key)=\(.value)"' .github/fork-release/release.json >> "$GITHUB_OUTPUT"
+
+      - name: Check that the installers match this source
+        env:
+          RUN_ID: ${{ steps.release.outputs.run_id }}
+        run: |
+          read -r conclusion sha < <(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq '"\(.conclusion) \(.head_sha)"')
+          echo "Run $RUN_ID: $conclusion, built from $sha"
+          [ "$conclusion" = "success" ]
+          # Only CI files and the README may differ from the built commit.
+          git diff --exit-code --stat "$sha" HEAD -- . ':!.github' ':!README.md'
+
+      - name: Download the installers
+        env:
+          RUN_ID: ${{ steps.release.outputs.run_id }}
+          ARTIFACT: ${{ steps.release.outputs.artifact }}
+        run: |
+          gh run download "$RUN_ID" --name "$ARTIFACT" --dir installers
+          find installers -type f -exec sha256sum {} +
+
+      - name: Create the release
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          TITLE: ${{ steps.release.outputs.title }}
+        run: |
+          mapfile -t files < <(find installers -type f \( -name '*.exe' -o -name '*.msi' \))
+          [ "${#files[@]}" -eq 2 ]
+          gh release create "$TAG" "${files[@]}" --target "$GITHUB_SHA" --latest \
+            --title "$TITLE" --notes-file .github/fork-release/notes.md

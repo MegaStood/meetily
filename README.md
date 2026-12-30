@@ -1,3 +1,5 @@
+> **This is MegaStood's unofficial fork of [Meetily](https://github.com/Zackriya-Solutions/meetily).** It adds Qwen3-ASR transcription, speaker labels, Intel and Nvidia graphics support, audio splitting and word-for-word memo export. **[Download the latest Windows installer](https://github.com/MegaStood/meetily/releases/latest)** (not code-signed). The text below comes from the official project.
+
 <div align="center" style="border-bottom: none">
     <h1>
         <img src="docs/Meetily-6.png" style="border-radius: 10px;" />
@@ -108,9 +110,11 @@ Whether you're a defense consultant, enterprise executive, legal professional, o
 
 ### Windows and macOS
 
+Only the Windows installer contains this fork's changes. The macOS and Linux downloads below are the official Meetily.
+
 | Platform | Download Link | Instructions |
 |----------|---------------|-------------|
-| **Windows (x64)** | [.exe installer](https://github.com/Zackriya-Solutions/meetily/releases/download/v0.5.0/meetily_0.5.0_x64-setup.exe) | Download and run the installer |
+| **Windows (x64)** | [This fork's latest release](https://github.com/MegaStood/meetily/releases/latest) | Download the `.exe` installer and run it. It is not code-signed, so Windows shows a warning |
 | **macOS (Apple Silicon)** | [.dmg installer](https://github.com/Zackriya-Solutions/meetily/releases/download/v0.5.0/meetily_0.5.0_aarch64.dmg) | Open the installer, drag **Meetily** to Applications, then open it from Applications |
 
 > **Windows compatibility:** The packaged installer uses a Vulkan-enabled Whisper build. It requires an AVX2-capable x64 CPU; AVX-512 is not required. CUDA acceleration requires a source build configured with a compatible NVIDIA CUDA toolchain.

@@ -2,7 +2,7 @@
 
 This document provides a quick overview of all available CI/CD workflows in this repository.
 
-**Note:** All workflows in this repository use **manual triggers only** (`workflow_dispatch`). There are no automatic triggers from push or pull request events.
+**Note:** All workflows in this repository use **manual triggers only** (`workflow_dispatch`). Exceptions in this fork: `build-windows.yml` and `smoke-windows.yml` run on tagged commit messages, and `publish-fork-release.yml` runs when its release file changes on `main`.
 
 ## Workflow Files
 
@@ -190,6 +190,13 @@ This document provides a quick overview of all available CI/CD workflows in this
 - To re-test the newest build of a feature branch (`[win-smoke]` in the commit message)
 
 **Details:** [`.github/smoke-windows/README.md`](../smoke-windows/README.md)
+
+---
+
+### 10. **publish-fork-release.yml** - Fork Release
+**Purpose:** Publish already built and smoke-tested Windows installers on the Releases page, without rebuilding
+
+**When to use:** Set a new tag and the build's run id in `.github/fork-release/release.json`, update `notes.md` there, and push to `main`
 
 ---
 
